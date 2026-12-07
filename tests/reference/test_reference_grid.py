@@ -39,7 +39,7 @@ class ReferenceGrid(unittest.TestCase):
                 geo = osr.SpatialReference()
                 a = (axes[0] + axes[1]) * 500
                 c = axes[2] * 1000
-                geo.SetGeogCS("PHOBOS","PHOBOS","PHOBOS",a,a/(a-c))
+                geo.SetGeogCS("PHOBOS", "PHOBOS", "PHOBOS", a, a / (a - c), "Reference meridian")
                 mkgraticule(reference, srs=geo.ExportToWkt(), **{k:v for k,v in common.items() if k!="body"})
                 with ogr.Open(str(native)) as left, ogr.Open(str(reference)) as right:
                     l, r = left.GetLayerByName("grid"), right.GetLayerByName("grid")

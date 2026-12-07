@@ -34,10 +34,19 @@ option, copy the shipped `mkgraticule_planet/data` directory beside the script.
 
 ## 2D grids
 
-Spheres and biaxial bodies can use their radii directly. A triaxial body needs
-an explicit approximation. Latitude is geodetic and longitude increases
-eastward. The extent selects the longitude range. A projected CRS uses
-metres and degree sampling is relative to the geographic base CRS.
+Spheres and biaxial bodies with a polar radius no greater than the equatorial
+radius can use their radii directly. A triaxial body needs an explicit
+approximation. If the polar radius exceeds the effective equatorial radius,
+use `--ellipsoid mean-radius` or `--ellipsoid volume-equivalent` for a
+spherical 2D CRS. Analytic PLY also supports the original prolate shape.
+
+Latitude is geodetic and longitude increases eastward for every body. Check
+the longitude axis direction when combining these grids with other planetary
+CRSs. For example, the Mars ographic CRS `IAU_2015:49901` uses west-positive
+longitude. The extent selects the longitude range. A projected CRS uses
+metres and degree sampling is relative to the geographic base CRS. The WKT
+names the zero-longitude origin `Reference meridian`.
+[NAIF planetographic longitude conventions](https://naif.jpl.nasa.gov/pub/naif/toolkit_docs/C/cspice/pgrrec_c.html).
 
 ~~~sh
 mkgraticule phobos.gpkg -kgen --body PHOBOS --ellipsoid volume-equivalent \
