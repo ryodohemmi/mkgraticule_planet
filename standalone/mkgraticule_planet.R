@@ -6,7 +6,7 @@ suppressPackageStartupMessages({
   library(RSQLite)
 })
 
-VERSION <- "1.4.0"
+VERSION <- "2.0.0"
 args <- commandArgs(trailingOnly = TRUE)
 
 usage <- function(status = 0) {
@@ -38,9 +38,9 @@ usage <- function(status = 0) {
     "      Show this help message and exit.\n",
     "  -v, --version\n",
     "      Show version and exit.\n",
-    "  --dry-run\n",
+    "  -dry, --dry-run\n",
     "      Validate and show the generation plan without writing files or asking for confirmation.\n",
-    "  --metadata\n",
+    "  -meta, --metadata\n",
     "      Record generation settings in a SQLite table or PLY comments.\n",
     "  -s, -srs, --srs SRS\n",
     "      Set target spatial reference (IAU/EPSG code, PROJ/WKT string, or .wkt/.prj file).\n",
@@ -141,13 +141,9 @@ parse_args <- function(args) {
       show_version()
     }
 
-    if (key %in% c("--dry-run", "--metadata")) {
-      res[[substring(key, 3)]] <- TRUE
-      i <- i + 1
-      next
-    }
-
-    flags <- c("-skipf" = "skipfailures", "--skipfailures" = "skipfailures",
+    flags <- c("-dry" = "dry-run", "--dry-run" = "dry-run",
+               "-meta" = "metadata", "--metadata" = "metadata",
+               "-skipf" = "skipfailures", "--skipfailures" = "skipfailures",
                "-p" = "partial-reprojection", "--partial-reprojection" = "partial-reprojection",
                "-rslow" = "ray-slow", "--ray-slow" = "ray-slow", "--allow-slow-raycast" = "ray-slow")
     if (key %in% names(flags)) {

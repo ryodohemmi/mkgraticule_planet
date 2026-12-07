@@ -146,7 +146,7 @@ class SharedCLI:
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
             record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
-            self.assertEqual(record["version"], "1.4.0")
+            self.assertEqual(record["version"], "2.0.0")
             self.assertIn("Moon", record["crs_wkt"])
             self.assertEqual(record["format"], "gpkg")
             self.assertEqual(record["layer"], "grid")
@@ -216,7 +216,7 @@ class SharedCLI:
         reference.SetFromUserInput(crs)
         defaults = tuple(reference.GetNormProjParm(key) for key in ("latitude_of_origin", "standard_parallel_1", "standard_parallel_2"))
         for overrides, expected in (((), defaults), (("-lo", 5, "-ls", 25, "-ls2", 55), (5, 25, 55))):
-            self.grid(output, "--metadata", "-srs", crs, *overrides)
+            self.grid(output, "-meta", "-srs", crs, *overrides)
             with closing(sqlite3.connect(output)) as con:
                 record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
             for name, value in zip(("latitudeoffalseorigin", "latitudeof1ststandardparallel", "latitudeof2ndstandardparallel"), expected):
@@ -276,7 +276,7 @@ class SharedCLI:
         log = self.grid(output, "--metadata")
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
-            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "1.4.0")
+            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.0.0")
 
     def test_format_override_default_extension(self):
         for name in ("grid", "grid.db"):
@@ -297,6 +297,8 @@ class SharedCLI:
     def test_dry_run_does_not_write_or_prompt(self):
         output = self.work / "nested" / "grid.gpkg"
         log = self.grid(output, "--dry-run", "--metadata", "-q", "-r", 0.01, 0.01)
+        self.assertEqual(self.grid(output, "-dry", "-meta", "-q", "-r", 0.01, 0.01), log)
+        self.assertIn("Metadata: enabled", log)
         self.assertIn("Estimated lines:", log)
         self.assertIn("No files were written.", log)
         self.assertFalse(output.parent.exists())
@@ -457,8 +459,7 @@ class PythonSafety(unittest.TestCase):
             ds = None
 
     def test_standalone_is_identical(self):
-        self.assertEqual((ROOT / "src/mkgraticule_planet/_cli.py").read_bytes(),
-                         (ROOT / "standalone/mkgraticule_planet.py").read_bytes())
+        subprocess.run([sys.executable, ROOT / "scripts/build_standalone.py", "--check"], check=True)
 
     def test_failure_after_partial_write_preserves_output(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
@@ -508,7 +509,7 @@ class PLYTests:
             self.run_cli("-mesh", mesh, "-g", 90, 45, "-r", 30, 20, "-e", -180, 80, 180, -80,
                          "--metadata", *extra, output)
             header, body = output.read_text().split("end_header\n", 1)
-            self.assertIn("comment mkgraticule version=\"1.4.0\"", header)
+            self.assertIn("comment mkgraticule version=\"2.0.0\"", header)
             self.assertIn('comment mkgraticule grid="90 45"', header)
             for key in ("srs", "crs_wkt", "major", "layer", "qview", "yes", "dry_run"):
                 self.assertNotIn(f"comment mkgraticule {key}=", header)

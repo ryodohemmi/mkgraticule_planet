@@ -5,7 +5,7 @@
 
 Create planetary-scale graticules with multi-format labels for any **GDAL/PROJ-supported CRS** — exported as **GeoPackage**, **SpatiaLite**, or fitted **3D PLY**.
 
-A small CLI utility for generating latitude/longitude grids for planetary bodies using **IAU 2015 planetary coordinate systems**.
+A Python library and CLI for generating graticules from a CRS, shape mesh or SPICE text kernels.
 
 ## Quick start (conda-forge, recommended)
 
@@ -21,6 +21,29 @@ required runtime libraries already installed, including setups without conda.
 See [Installation](#installation) for environment setup and standalone usage.
 
 Full documentation: https://mkgraticule-planet.readthedocs.io/
+
+## New in v2.0
+
+These examples apply to the v2.0 source build.
+
+~~~sh
+mkgraticule phobos.ply -kgen --body PHOBOS
+mkgraticule phobos.gpkg -kgen --body PHOBOS --ellipsoid biaxial --projection "+proj=eqc +lon_0=180"
+mkgraticule shape-grid.ply -mesh phobos.obj --ray-engine rust
+~~~
+
+~~~python
+from mkgraticule_planet import mkgraticule
+
+result = mkgraticule("phobos.ply", kernel_generic=True, body=401, grid=(10, 10))
+~~~
+
+Kernel generation works offline with the bundled NAIF PCK or local `-k` files.
+Standalone Python supports the kernel and mesh CLI. Standalone R supports
+CRS and mesh generation using its own R stack. Rust is an experimental
+opt-in backend for mesh jobs. See the [Python API](docs/python-api.md),
+[kernel guide](docs/kernels.md), [validation](docs/v2-validation.md) and
+[third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Table of Contents
 
@@ -242,7 +265,7 @@ For this reason, the 2D GIS outputs focus on formats that preserve CRS informati
 
 ## Usage
 
-From v1.4.0, **`-s` / `-srs` / `--srs` is required for 2D output**, including
+From v1.4.0, **`-s` / `-srs` / `--srs` is required for CRS-based 2D output**, including
 `--dry-run`. There is no default CRS. If an older Moon command omitted it, add
 `-srs IAU_2015:30100`; for other bodies, specify the intended CRS. PLY uses the
 input mesh coordinate system and does not require `-srs`.

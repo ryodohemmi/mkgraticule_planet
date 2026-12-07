@@ -30,7 +30,1102 @@ python mkgraticule_planet.py -u meters -g 100000 100000 -e -500000 500000 500000
 #
 # This software is provided "as is", without warranty of any kind.
 
-__version__ = "1.4.0"
+__version__ = "2.0.0"
+
+"""Public, non-interactive planetary graticule generation."""
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Sequence
+import argparse
+
+
+@dataclass
+class GraticuleResult:
+    output_path: Path
+    output_format: str
+    feature_counts: dict[str, int] | None = None
+    vertex_count: int | None = None
+    edge_count: int | None = None
+    face_count: int | None = None
+    ray_engine: str | None = None
+    elapsed_seconds: float = 0.0
+    timings: dict[str, float] = field(default_factory=dict)
+    metadata: dict = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+
+
+def mkgraticule(
+    outfile: str | Path, *, srs: str | Path | None = None, format: str | None = None,
+    grid: Sequence[float] | None = None, res: Sequence[float] | None = None,
+    extent: Sequence[float] | None = None, major: Sequence[float] | None = None,
+    units: str = "degrees", layer: str | None = None, no_duplicate_endpoint: bool = False,
+    skipfailures: bool = False, partial_reprojection: bool = False,
+    lat_orig: float | None = None, lat_sp: float | None = None, lat_sp2: float | None = None,
+    input_mesh: str | Path | None = None, origin: Sequence[float] = (0, 0, 0),
+    far_scale: float = 3, batch_size: int = 200000, allow_slow_raycast: bool = False,
+    ray_engine: str | None = None, offset_distance: float | None = None,
+    offset_fraction: float | None = None, tube_radius: float = 0, tube_segments: int = 8,
+    color: Sequence[int] = (255, 255, 255), kernel: str | Path | Sequence[str | Path] | None = None,
+    kernel_generic: bool = False, body: str | int | None = None, ellipsoid: str | None = None,
+    projection: str | None = None, coordinate_unit: str | None = None,
+    latitude_type: str | None = None, metadata: bool = False, dry_run: bool = False,
+    yes: bool = False, qview: bool = False, verbose: bool = False,
+) -> GraticuleResult:
+    """Generate one graticule. A dry run returns the plan without writing a file.
+
+    Distances for mesh PLY use mesh units. Kernel PLY defaults to kilometres
+    and planetocentric latitude. Use yes=True to approve large outputs.
+    """
+    args = argparse.Namespace(**locals())
+    args.outfile = str(outfile)
+    args.srs = None if srs is None else str(srs)
+    args.input_mesh = None if input_mesh is None else str(input_mesh)
+    args.grid_given, args.res_given, args.extent_given = (v is not None for v in (grid, res, extent))
+    args.grid = (5, 5) if grid is None else grid
+    args.res = (.1, .1) if res is None else res
+    args.extent = (-180, 90, 180, -90) if extent is None else extent
+    if offset_distance is not None and offset_fraction is not None:
+        raise ValueError("Choose either offset_distance or offset_fraction")
+    args.offset_distance = offset_distance or 0
+    args.offset_fraction = offset_fraction or 0
+    args.invocation = "API"
+    args.command = ""
+    _validate(args)
+    return _execute(args)
+
+
+"""Local SPICE text-kernel assignments and shape constants (no Toolkit state)."""
+from dataclasses import dataclass
+from hashlib import sha256
+from importlib import resources
+import json
+import math
+from pathlib import Path
+import re
+
+
+@dataclass(frozen=True)
+class DateToken:
+    spelling: str
+
+
+_ASSIGN = re.compile(r"([^\s,()=]{1,32}?)\s*(\+=|=)\s*(.*)")
+_VALUE = re.compile(r"'(?:[^']|'')*'|[^\s(),'=]+")
+_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[dDeE][+-]?\d+)?")
+_RADII = re.compile(r"BODY(-?\d+)_RADII")
+
+
+def _value(token):
+    if token.startswith("'"):
+        string = token[1:-1].replace("''", "'")
+        if len(string) > 80:
+            raise ValueError("String element exceeds 80 characters")
+        return string
+    if token.startswith("@") and len(token) > 1:
+        return DateToken(token)
+    if not _NUMBER.fullmatch(token):
+        raise ValueError(f"Invalid numeric value {token!r}")
+    number = float(token.lower().replace("d", "e"))
+    if not math.isfinite(number):
+        raise ValueError(f"Numeric value out of range {token!r}")
+    return number
+
+
+def _assignments(lines):
+    active = False
+    name = None
+    for lineno, line in enumerate(lines, 1):
+        line = line.strip()
+        if line in (r"\begindata", r"\begintext"):
+            if name is not None:
+                raise ValueError(f"Unfinished assignment to {name} at line {lineno}")
+            active = line == r"\begindata"
+            continue
+        if not active or not line:
+            continue
+        if name is None:
+            assignment = _ASSIGN.fullmatch(line)
+            if not assignment:
+                raise ValueError(f"Invalid assignment at line {lineno}")
+            name, operator, line = assignment.groups()
+            vector = line.startswith("(")
+            if vector:
+                line = line[1:]
+            values = []
+            start = lineno
+        done = not vector
+        pos = 0
+        while pos < len(line):
+            if line[pos] in " \t,":
+                pos += 1
+                continue
+            if vector and line[pos:] == ")":
+                done = True
+                break
+            match = _VALUE.match(line, pos)
+            if not match:
+                raise ValueError(f"Invalid value for {name} at line {lineno}")
+            values.append(_value(match.group()))
+            pos = match.end()
+            if pos < len(line) and line[pos] not in " \t,)":
+                raise ValueError(f"Missing separator at line {lineno}")
+        if done:
+            if not values:
+                raise ValueError(f"Invalid number of values for {name} at line {start}")
+            yield name, operator, tuple(values), start
+            name = None
+    if name is not None:
+        raise ValueError(f"Unclosed vector for {name} at line {start}")
+
+
+class TextKernelStore:
+    def __init__(self):
+        self.values = {}
+        self.sources = []
+        self.definitions = {}
+
+    def load(self, path, *, bundled=None):
+        raw = path.read_bytes()
+        digest = sha256(raw).hexdigest()
+        if bundled and digest != bundled["sha256"]:
+            raise ValueError(f"{path.name}: bundled kernel checksum mismatch")
+        if raw.startswith((b"DAF/", b"DAS/", b"NAIF/DAF")) or b"\0" in raw:
+            raise ValueError(f"{path.name}: binary kernels are unsupported")
+        # Some real kernels have non-ASCII characters in their descriptive text.
+        lines = raw.decode("latin-1").splitlines()
+        header = lines[0].strip() if lines else ""
+        kind = header.removeprefix("KPL/") if header.startswith("KPL/") else "TEXT"
+        meta_error = "Meta-kernels are unsupported. Supply individual files with --kernel."
+        if kind == "MK":
+            raise ValueError(meta_error)
+        if kind not in {"TEXT", "PCK", "FK", "LSK", "IK", "SCLK"}:
+            raise ValueError(f"{path.name}: unsupported kernel type {kind}")
+        if kind == "TEXT" and not any(line.strip() == r"\begindata" for line in lines):
+            raise ValueError(f"{path.name}: missing text kernel data block")
+        values = self.values.copy()
+        definitions = self.definitions.copy()
+        index = len(self.sources) + 1
+        try:
+            for name, operator, items, line in _assignments(lines):
+                if name == "KERNELS_TO_LOAD":
+                    raise ValueError(meta_error)
+                old = values.get(name, ()) if operator == "+=" else ()
+                combined = old + items
+                if any(isinstance(x, str) != isinstance(combined[0], str) for x in combined):
+                    raise ValueError(f"Mixed types for {name} at line {line}")
+                values[name] = combined
+                definitions[name] = definitions.get(name, ()) + ((index, line, operator, items),)
+        except ValueError as exc:
+            raise ValueError(f"{path.name}: {exc}") from exc
+        self.values = values
+        self.definitions = definitions
+        self.sources.append(dict(file=path.name, type=kind, order=index, sha256=digest,
+                                 source="bundled" if bundled else "user-specified",
+                                 url=bundled["url"] if bundled else None))
+
+    def radii(self, code):
+        key = f"BODY{code}_RADII"
+        radii = self.values.get(key, ())
+        if len(radii) != 3 or not all(isinstance(x, float) and math.isfinite(x) and x > 0 for x in radii):
+            raise ValueError(f"{key} requires three finite positive radii in km")
+        return radii
+
+
+def _data_root():
+    return Path(__file__).resolve().parent / "data"
+
+
+def _body_table():
+    return {
+  "toolkit": "CSPICE_N0067",
+  "names": {
+    "SOLAR_SYSTEM_BARYCENTER": 0,
+    "SSB": 0,
+    "MERCURY_BARYCENTER": 1,
+    "VENUS_BARYCENTER": 2,
+    "EARTH_BARYCENTER": 3,
+    "EMB": 3,
+    "EARTH MOON BARYCENTER": 3,
+    "EARTH-MOON BARYCENTER": 3,
+    "MARS_BARYCENTER": 4,
+    "JUPITER_BARYCENTER": 5,
+    "SATURN_BARYCENTER": 6,
+    "URANUS_BARYCENTER": 7,
+    "NEPTUNE_BARYCENTER": 8,
+    "PLUTO_BARYCENTER": 9,
+    "MOM": -3,
+    "AKATSUKI": -5,
+    "VCO": -5,
+    "PLC": -5,
+    "P6": -6,
+    "P7": -7,
+    "VENUS ORBITER": -12,
+    "P12": -12,
+    "PIONEER 12": -12,
+    "MGN": -18,
+    "MAGELLAN": -18,
+    "P8": -20,
+    "P10": -23,
+    "P11": -24,
+    "LP": -25,
+    "VK1": -27,
+    "JUPITER ICY MOONS EXPLORER": -28,
+    "STARDUST": -29,
+    "SDU": -29,
+    "VK2": -30,
+    "VIKING 2 ORBITER": -30,
+    "VG1": -31,
+    "VG2": -32,
+    "NEOS": -33,
+    "HYB2": -37,
+    "HAYABUSA 2": -37,
+    "LUNAR POLAR HYDROGEN MAPPER": -39,
+    "MEX": -41,
+    "BEAGLE2": -44,
+    "JNSA": -45,
+    "MS-T5": -46,
+    "PLANET-A": -47,
+    "SUISEI": -47,
+    "GNS": -47,
+    "HUBBLE SPACE TELESCOPE": -48,
+    "MARS PATHFINDER": -53,
+    "MPF": -53,
+    "MARS ODYSSEY": -53,
+    "VSOP": -58,
+    "EMM": -62,
+    "ORX": -64,
+    "MCOA": -65,
+    "VEGA 1": -66,
+    "MCOB": -66,
+    "MERCURY MAGNETOSPHERIC ORBITER": -68,
+    "MMO": -68,
+    "JNSB": -72,
+    "MRO": -74,
+    "CURIOSITY": -76,
+    "MSL": -76,
+    "GLL": -77,
+    "SPITZER": -79,
+    "SPACE INFRARED TELESCOPE FACILITY": -79,
+    "CAS": -82,
+    "LRO": -85,
+    "LUNAR RECON ORBITER": -85,
+    "CH1": -86,
+    "NEAR EARTH ASTEROID RENDEZVOUS": -93,
+    "MO": -94,
+    "MARS OBSERVER": -94,
+    "MGS": -94,
+    "PARKER SOLAR PROBE": -96,
+    "SPP": -96,
+    "TROPICAL RAINFALL MEASURING MISSION": -107,
+    "MARS POLAR LANDER": -116,
+    "EDL DEMONSTRATOR MODULE": -117,
+    "EDM": -117,
+    "MARS_ORBITER_MISSION_2": -119,
+    "MERCURY PLANETARY ORBITER": -121,
+    "MPO": -121,
+    "MARS CLIMATE ORBITER": -127,
+    "MUSES-C": -130,
+    "SELENE": -131,
+    "DART": -135,
+    "EPOCH": -140,
+    "DIXI": -140,
+    "EPOXI": -140,
+    "TERRA": -142,
+    "TRACE GAS ORBITER": -143,
+    "TGO": -143,
+    "SOLO": -144,
+    "DFLY": -148,
+    "CASSINI PROBE": -150,
+    "HUYGENS PROBE": -150,
+    "AXAF": -151,
+    "CH2O": -152,
+    "CH2L": -153,
+    "KPLO": -155,
+    "ADITYA": -156,
+    "EURC": -159,
+    "PERSEVERANCE": -168,
+    "MARS 2020": -168,
+    "MARS2020": -168,
+    "JWST": -170,
+    "EXM RSP SCC": -172,
+    "EXM SPACECRAFT COMPOSITE": -172,
+    "EXM RSP SP": -173,
+    "EXM SURFACE PLATFORM": -173,
+    "EXM RSP RM": -174,
+    "EXM ROVER": -174,
+    "PLANET-B": -178,
+    "NSYT": -189,
+    "EXOMARS_LARA": -197,
+    "INTEGRAL": -198,
+    "NASA-ISRO SAR MISSION": -198,
+    "SOIL MOISTURE ACTIVE AND PASSIVE": -205,
+    "LICIA": -210,
+    "GLL PROBE": -228,
+    "SMART1": -238,
+    "SM1": -238,
+    "S1": -238,
+    "MARTIAN MOONS EXPLORATION": -239,
+    "SMART LANDER FOR INVESTIGATING MOON": -240,
+    "VEX": -248,
+    "OPPORTUNITY": -253,
+    "SPIRIT": -254,
+    "RADIATION BELT STORM PROBE A": -362,
+    "RADIATION BELT STORM PROBE B": -363,
+    "RSAT": -500,
+    "SELENE Relay Satellite": -500,
+    "SELENE Rstar": -500,
+    "VSAT": -502,
+    "SELENE VLBI Radio Satellite": -502,
+    "SELENE VRAD Satellite": -502,
+    "SELENE Vstar": -502,
+    "MARS-96": -550,
+    "M96": -550,
+    "MARS 96": -550,
+    "MERCURY TRANSFER MODULE": -652,
+    "MTM": -652,
+    "67P/CHURYUMOV-GERASIMENKO (1969 R1)": 1000012,
+    "TEMPEL_1": 1000093,
+    "C/2013 A1": 1003228,
+    "52_EUROPA": 2000052,
+    "1992KD": 2009969,
+    "PATROCLUS_BARYCENTER": 20000617,
+    "EURYBATES_BARYCENTER": 20003548,
+    "DIDYMOS_BARYCENTER": 20065803,
+    "DSS-05": 399005,
+    "SPRINT-A": -750,
+    "BEPICOLOMBO MTM": -652,
+    "MARS96": -550,
+    "Vstar": -502,
+    "Rstar": -500,
+    "RBSP_B": -363,
+    "RBSP_A": -362,
+    "HELIOS 2": -302,
+    "HELIOS 1": -301,
+    "PSYC": -255,
+    "MER-2": -254,
+    "MER-1": -253,
+    "VENUS EXPRESS": -248,
+    "VIPER": -243,
+    "LUNAR TRAILBLAZER": -242,
+    "SLIM": -240,
+    "MMX": -239,
+    "SMART-1": -238,
+    "MESSENGER": -236,
+    "STEREO BEHIND": -235,
+    "STEREO AHEAD": -234,
+    "GALILEO PROBE": -228,
+    "KEPLER": -227,
+    "ROSETTA": -226,
+    "STV53": -214,
+    "STV52": -213,
+    "STV51": -212,
+    "LICIACUBE": -210,
+    "SMAP": -205,
+    "DAWN": -203,
+    "MAVEN": -202,
+    "CONTOUR": -200,
+    "NISAR": -198,
+    "LARA": -197,
+    "CLUSTER 4": -196,
+    "CLUSTER 3": -194,
+    "SIM": -190,
+    "INSIGHT": -189,
+    "MUSES-B": -188,
+    "CLUSTER 2": -185,
+    "CLUSTER 1": -183,
+    "GRAIL-B": -181,
+    "NOZOMI": -178,
+    "GRAIL-A": -177,
+    "EXOMARS ROVER": -174,
+    "EXOMARS SP": -173,
+    "EXOMARS SCC": -172,
+    "JAMES WEBB SPACE TELESCOPE": -170,
+    "M2020": -168,
+    "IMAGE": -166,
+    "MAP": -165,
+    "LUNAR FLASHLIGHT": -164,
+    "EUROPA CLIPPER": -159,
+    "ADIT": -156,
+    "KOREAN PATHFINDER LUNAR ORBITER": -155,
+    "AQUA": -154,
+    "CHANDRAYAAN-2 LANDER": -153,
+    "CHANDRAYAAN-2 ORBITER": -152,
+    "CHANDRA": -151,
+    "CASP": -150,
+    "DRAGONFLY": -148,
+    "LUNAR-A": -146,
+    "SOLAR ORBITER": -144,
+    "EXOMARS 2016 TGO": -143,
+    "EOS-AM1": -142,
+    "DEEP IMPACT FLYBY SPACECRAFT": -140,
+    "DOUBLE ASTEROID REDIRECTION TEST": -135,
+    "KAGUYA": -131,
+    "HAYABUSA": -130,
+    "MCO": -127,
+    "BEPICOLOMBO MPO": -121,
+    "MOM2": -119,
+    "EXOMARS 2016 EDM": -117,
+    "MPL": -116,
+    "ICE": -112,
+    "TRMM": -107,
+    "NEW HORIZONS": -98,
+    "TOPEX/POSEIDON": -97,
+    "SOLAR PROBE PLUS": -96,
+    "MGS SIMULATION": -95,
+    "MARS GLOBAL SURVEYOR": -94,
+    "NEAR": -93,
+    "CASSINI SIMULATION": -90,
+    "CHANDRAYAAN-1": -86,
+    "LUNAR RECONNAISSANCE ORBITER": -85,
+    "PHOENIX": -84,
+    "CASSINI": -82,
+    "CASSINI ITL": -81,
+    "SIRTF": -79,
+    "GIOTTO": -78,
+    "GALILEO ORBITER": -77,
+    "MARS SCIENCE LABORATORY": -76,
+    "MARS RECON ORBITER": -74,
+    "JANUS_B": -72,
+    "DEEP IMPACT IMPACTOR SPACECRAFT": -70,
+    "BEPICOLOMBO MMO": -68,
+    "VEGA 2": -67,
+    "MARCO-B": -66,
+    "MARCO-A": -65,
+    "OSIRIS-REX": -64,
+    "EMIRATES MARS MISSION": -62,
+    "JUNO": -61,
+    "RADIOASTRON": -59,
+    "HALCA": -58,
+    "LUNAR ICECUBE": -57,
+    "ULYSSES": -55,
+    "MARS SURVEYOR 01 ORBITER": -53,
+    "LUCY": -49,
+    "HST": -48,
+    "GENESIS": -47,
+    "SAKIGAKE": -46,
+    "JANUS_A": -45,
+    "BEAGLE 2": -44,
+    "IMAP": -43,
+    "MARS EXPRESS": -41,
+    "CLEMENTINE": -40,
+    "LUNAH-MAP": -39,
+    "HAYABUSA2": -37,
+    "NEO SURVEYOR": -33,
+    "VOYAGER 2": -32,
+    "VOYAGER 1": -31,
+    "DS-1": -30,
+    "NEXT": -29,
+    "JUICE": -28,
+    "VIKING 1 ORBITER": -27,
+    "LUNAR PROSPECTOR": -25,
+    "PIONEER-11": -24,
+    "PIONEER-10": -23,
+    "SOHO": -21,
+    "PIONEER-8": -20,
+    "LCROSS": -18,
+    "POLAR": -13,
+    "LADEE": -12,
+    "WIND": -8,
+    "PIONEER-7": -7,
+    "PIONEER-6": -6,
+    "PLANET-C": -5,
+    "MARS ORBITER MISSION": -3,
+    "GEOTAIL": -1,
+    "SOLAR SYSTEM BARYCENTER": 0,
+    "MERCURY BARYCENTER": 1,
+    "VENUS BARYCENTER": 2,
+    "EARTH BARYCENTER": 3,
+    "MARS BARYCENTER": 4,
+    "JUPITER BARYCENTER": 5,
+    "SATURN BARYCENTER": 6,
+    "URANUS BARYCENTER": 7,
+    "NEPTUNE BARYCENTER": 8,
+    "PLUTO BARYCENTER": 9,
+    "SUN": 10,
+    "MERCURY": 199,
+    "VENUS": 299,
+    "MOON": 301,
+    "EARTH": 399,
+    "PHOBOS": 401,
+    "DEIMOS": 402,
+    "MARS": 499,
+    "IO": 501,
+    "EUROPA": 502,
+    "GANYMEDE": 503,
+    "CALLISTO": 504,
+    "AMALTHEA": 505,
+    "HIMALIA": 506,
+    "ELARA": 507,
+    "PASIPHAE": 508,
+    "SINOPE": 509,
+    "LYSITHEA": 510,
+    "CARME": 511,
+    "ANANKE": 512,
+    "LEDA": 513,
+    "THEBE": 514,
+    "ADRASTEA": 515,
+    "METIS": 516,
+    "CALLIRRHOE": 517,
+    "THEMISTO": 518,
+    "MEGACLITE": 519,
+    "TAYGETE": 520,
+    "CHALDENE": 521,
+    "HARPALYKE": 522,
+    "KALYKE": 523,
+    "IOCASTE": 524,
+    "ERINOME": 525,
+    "ISONOE": 526,
+    "PRAXIDIKE": 527,
+    "AUTONOE": 528,
+    "THYONE": 529,
+    "HERMIPPE": 530,
+    "AITNE": 531,
+    "EURYDOME": 532,
+    "EUANTHE": 533,
+    "EUPORIE": 534,
+    "ORTHOSIE": 535,
+    "SPONDE": 536,
+    "KALE": 537,
+    "PASITHEE": 538,
+    "HEGEMONE": 539,
+    "MNEME": 540,
+    "AOEDE": 541,
+    "THELXINOE": 542,
+    "ARCHE": 543,
+    "KALLICHORE": 544,
+    "HELIKE": 545,
+    "CARPO": 546,
+    "EUKELADE": 547,
+    "CYLLENE": 548,
+    "KORE": 549,
+    "HERSE": 550,
+    "DIA": 553,
+    "JUPITER": 599,
+    "MIMAS": 601,
+    "ENCELADUS": 602,
+    "TETHYS": 603,
+    "DIONE": 604,
+    "RHEA": 605,
+    "TITAN": 606,
+    "HYPERION": 607,
+    "IAPETUS": 608,
+    "PHOEBE": 609,
+    "JANUS": 610,
+    "EPIMETHEUS": 611,
+    "HELENE": 612,
+    "TELESTO": 613,
+    "CALYPSO": 614,
+    "ATLAS": 615,
+    "PROMETHEUS": 616,
+    "PANDORA": 617,
+    "PAN": 618,
+    "YMIR": 619,
+    "PAALIAQ": 620,
+    "TARVOS": 621,
+    "IJIRAQ": 622,
+    "SUTTUNGR": 623,
+    "KIVIUQ": 624,
+    "MUNDILFARI": 625,
+    "ALBIORIX": 626,
+    "SKATHI": 627,
+    "ERRIAPUS": 628,
+    "SIARNAQ": 629,
+    "THRYMR": 630,
+    "NARVI": 631,
+    "METHONE": 632,
+    "PALLENE": 633,
+    "POLYDEUCES": 634,
+    "DAPHNIS": 635,
+    "AEGIR": 636,
+    "BEBHIONN": 637,
+    "BERGELMIR": 638,
+    "BESTLA": 639,
+    "FARBAUTI": 640,
+    "FENRIR": 641,
+    "FORNJOT": 642,
+    "HATI": 643,
+    "HYRROKKIN": 644,
+    "KARI": 645,
+    "LOGE": 646,
+    "SKOLL": 647,
+    "SURTUR": 648,
+    "ANTHE": 649,
+    "JARNSAXA": 650,
+    "GREIP": 651,
+    "TARQEQ": 652,
+    "AEGAEON": 653,
+    "SATURN": 699,
+    "ARIEL": 701,
+    "UMBRIEL": 702,
+    "TITANIA": 703,
+    "OBERON": 704,
+    "MIRANDA": 705,
+    "CORDELIA": 706,
+    "OPHELIA": 707,
+    "BIANCA": 708,
+    "CRESSIDA": 709,
+    "DESDEMONA": 710,
+    "JULIET": 711,
+    "PORTIA": 712,
+    "ROSALIND": 713,
+    "BELINDA": 714,
+    "PUCK": 715,
+    "CALIBAN": 716,
+    "SYCORAX": 717,
+    "PROSPERO": 718,
+    "SETEBOS": 719,
+    "STEPHANO": 720,
+    "TRINCULO": 721,
+    "FRANCISCO": 722,
+    "MARGARET": 723,
+    "FERDINAND": 724,
+    "PERDITA": 725,
+    "MAB": 726,
+    "CUPID": 727,
+    "URANUS": 799,
+    "TRITON": 801,
+    "NEREID": 802,
+    "NAIAD": 803,
+    "THALASSA": 804,
+    "DESPINA": 805,
+    "GALATEA": 806,
+    "LARISSA": 807,
+    "PROTEUS": 808,
+    "HALIMEDE": 809,
+    "PSAMATHE": 810,
+    "SAO": 811,
+    "LAOMEDEIA": 812,
+    "NESO": 813,
+    "NEPTUNE": 899,
+    "CHARON": 901,
+    "NIX": 902,
+    "HYDRA": 903,
+    "KERBEROS": 904,
+    "STYX": 905,
+    "PLUTO": 999,
+    "NOTO": 398989,
+    "NEW NORCIA": 398990,
+    "GOLDSTONE": 399001,
+    "CANBERRA": 399002,
+    "MADRID": 399003,
+    "USUDA": 399004,
+    "PARKES": 399005,
+    "DSS-12": 399012,
+    "DSS-13": 399013,
+    "DSS-14": 399014,
+    "DSS-15": 399015,
+    "DSS-16": 399016,
+    "DSS-17": 399017,
+    "DSS-23": 399023,
+    "DSS-24": 399024,
+    "DSS-25": 399025,
+    "DSS-26": 399026,
+    "DSS-27": 399027,
+    "DSS-28": 399028,
+    "DSS-33": 399033,
+    "DSS-34": 399034,
+    "DSS-35": 399035,
+    "DSS-36": 399036,
+    "DSS-42": 399042,
+    "DSS-43": 399043,
+    "DSS-45": 399045,
+    "DSS-46": 399046,
+    "DSS-49": 399049,
+    "DSS-53": 399053,
+    "DSS-54": 399054,
+    "DSS-55": 399055,
+    "DSS-56": 399056,
+    "DSS-61": 399061,
+    "DSS-63": 399063,
+    "DSS-64": 399064,
+    "DSS-65": 399065,
+    "DSS-66": 399066,
+    "DSS-69": 399069,
+    "AREND": 1000001,
+    "AREND-RIGAUX": 1000002,
+    "ASHBROOK-JACKSON": 1000003,
+    "BOETHIN": 1000004,
+    "BORRELLY": 1000005,
+    "BOWELL-SKIFF": 1000006,
+    "BRADFIELD": 1000007,
+    "BROOKS 2": 1000008,
+    "BRORSEN-METCALF": 1000009,
+    "BUS": 1000010,
+    "CHERNYKH": 1000011,
+    "CHURYUMOV-GERASIMENKO": 1000012,
+    "CIFFREO": 1000013,
+    "CLARK": 1000014,
+    "COMAS SOLA": 1000015,
+    "CROMMELIN": 1000016,
+    "D'ARREST": 1000017,
+    "DANIEL": 1000018,
+    "DE VICO-SWIFT": 1000019,
+    "DENNING-FUJIKAWA": 1000020,
+    "DU TOIT 1": 1000021,
+    "DU TOIT-HARTLEY": 1000022,
+    "DUTOIT-NEUJMIN-DELPORTE": 1000023,
+    "DUBIAGO": 1000024,
+    "ENCKE": 1000025,
+    "FAYE": 1000026,
+    "FINLAY": 1000027,
+    "FORBES": 1000028,
+    "GEHRELS 1": 1000029,
+    "GEHRELS 2": 1000030,
+    "GEHRELS 3": 1000031,
+    "GIACOBINI-ZINNER": 1000032,
+    "GICLAS": 1000033,
+    "GRIGG-SKJELLERUP": 1000034,
+    "GUNN": 1000035,
+    "HALLEY": 1000036,
+    "HANEDA-CAMPOS": 1000037,
+    "HARRINGTON": 1000038,
+    "HARRINGTON-ABELL": 1000039,
+    "HARTLEY 1": 1000040,
+    "HARTLEY 2": 1000041,
+    "HARTLEY-IRAS": 1000042,
+    "HERSCHEL-RIGOLLET": 1000043,
+    "HOLMES": 1000044,
+    "HONDA-MRKOS-PAJDUSAKOVA": 1000045,
+    "HOWELL": 1000046,
+    "IRAS": 1000047,
+    "JACKSON-NEUJMIN": 1000048,
+    "JOHNSON": 1000049,
+    "KEARNS-KWEE": 1000050,
+    "KLEMOLA": 1000051,
+    "KOHOUTEK": 1000052,
+    "KOJIMA": 1000053,
+    "KOPFF": 1000054,
+    "KOWAL 1": 1000055,
+    "KOWAL 2": 1000056,
+    "KOWAL-MRKOS": 1000057,
+    "KOWAL-VAVROVA": 1000058,
+    "LONGMORE": 1000059,
+    "LOVAS 1": 1000060,
+    "MACHHOLZ": 1000061,
+    "MAURY": 1000062,
+    "NEUJMIN 1": 1000063,
+    "NEUJMIN 2": 1000064,
+    "NEUJMIN 3": 1000065,
+    "OLBERS": 1000066,
+    "PETERS-HARTLEY": 1000067,
+    "PONS-BROOKS": 1000068,
+    "PONS-WINNECKE": 1000069,
+    "REINMUTH 1": 1000070,
+    "REINMUTH 2": 1000071,
+    "RUSSELL 1": 1000072,
+    "RUSSELL 2": 1000073,
+    "RUSSELL 3": 1000074,
+    "RUSSELL 4": 1000075,
+    "SANGUIN": 1000076,
+    "SCHAUMASSE": 1000077,
+    "SCHUSTER": 1000078,
+    "SCHWASSMANN-WACHMANN 1": 1000079,
+    "SCHWASSMANN-WACHMANN 2": 1000080,
+    "SCHWASSMANN-WACHMANN 3": 1000081,
+    "SHAJN-SCHALDACH": 1000082,
+    "SHOEMAKER 1": 1000083,
+    "SHOEMAKER 2": 1000084,
+    "SHOEMAKER 3": 1000085,
+    "SINGER-BREWSTER": 1000086,
+    "SLAUGHTER-BURNHAM": 1000087,
+    "SMIRNOVA-CHERNYKH": 1000088,
+    "STEPHAN-OTERMA": 1000089,
+    "SWIFT-GEHRELS": 1000090,
+    "TAKAMIZAWA": 1000091,
+    "TAYLOR": 1000092,
+    "TEMPEL 1": 1000093,
+    "TEMPEL 2": 1000094,
+    "TEMPEL-TUTTLE": 1000095,
+    "TRITTON": 1000096,
+    "TSUCHINSHAN 1": 1000097,
+    "TSUCHINSHAN 2": 1000098,
+    "TUTTLE": 1000099,
+    "TUTTLE-GIACOBINI-KRESAK": 1000100,
+    "VAISALA 1": 1000101,
+    "VAN BIESBROECK": 1000102,
+    "VAN HOUTEN": 1000103,
+    "WEST-KOHOUTEK-IKEMURA": 1000104,
+    "WHIPPLE": 1000105,
+    "WILD 1": 1000106,
+    "WILD 2": 1000107,
+    "WILD 3": 1000108,
+    "WIRTANEN": 1000109,
+    "WOLF": 1000110,
+    "WOLF-HARRINGTON": 1000111,
+    "LOVAS 2": 1000112,
+    "URATA-NIIJIMA": 1000113,
+    "WISEMAN-SKIFF": 1000114,
+    "HELIN": 1000115,
+    "MUELLER": 1000116,
+    "SHOEMAKER-HOLT 1": 1000117,
+    "HELIN-ROMAN-CROCKETT": 1000118,
+    "HARTLEY 3": 1000119,
+    "PARKER-HARTLEY": 1000120,
+    "HELIN-ROMAN-ALU 1": 1000121,
+    "WILD 4": 1000122,
+    "MUELLER 2": 1000123,
+    "MUELLER 3": 1000124,
+    "SHOEMAKER-LEVY 1": 1000125,
+    "SHOEMAKER-LEVY 2": 1000126,
+    "HOLT-OLMSTEAD": 1000127,
+    "METCALF-BREWINGTON": 1000128,
+    "LEVY": 1000129,
+    "SHOEMAKER-LEVY 9": 1000130,
+    "HYAKUTAKE": 1000131,
+    "HALE-BOPP": 1000132,
+    "SIDING SPRING": 1003228,
+    "CERES": 2000001,
+    "PALLAS": 2000002,
+    "VESTA": 2000004,
+    "PSYCHE": 2000016,
+    "LUTETIA": 2000021,
+    "52 EUROPA": 2000052,
+    "KLEOPATRA": 2000216,
+    "MATHILDE": 2000253,
+    "EROS": 2000433,
+    "DAVIDA": 2000511,
+    "STEINS": 2002867,
+    "WILSON-HARRINGTON": 2004015,
+    "TOUTATIS": 2004179,
+    "BRAILLE": 2009969,
+    "ITOKAWA": 2025143,
+    "BENNU": 2101955,
+    "RYUGU": 2162173,
+    "IDA": 2431010,
+    "DACTYL": 2431011,
+    "ARROKOTH": 2486958,
+    "GASPRA": 9511010,
+    "PATROCLUS BARYCENTER": 20000617,
+    "EURYBATES BARYCENTER": 20003548,
+    "LEUCUS": 20011351,
+    "POLYMELE": 20015094,
+    "ORUS": 20021900,
+    "DONALDJOHANSON": 20052246,
+    "DIDYMOS BARYCENTER": 20065803,
+    "SHOEMAKER-LEVY 9-W": 50000001,
+    "SHOEMAKER-LEVY 9-V": 50000002,
+    "SHOEMAKER-LEVY 9-U": 50000003,
+    "SHOEMAKER-LEVY 9-T": 50000004,
+    "SHOEMAKER-LEVY 9-S": 50000005,
+    "SHOEMAKER-LEVY 9-R": 50000006,
+    "SHOEMAKER-LEVY 9-Q": 50000007,
+    "SHOEMAKER-LEVY 9-P": 50000008,
+    "SHOEMAKER-LEVY 9-N": 50000009,
+    "SHOEMAKER-LEVY 9-M": 50000010,
+    "SHOEMAKER-LEVY 9-L": 50000011,
+    "SHOEMAKER-LEVY 9-K": 50000012,
+    "SHOEMAKER-LEVY 9-J": 50000013,
+    "SHOEMAKER-LEVY 9-H": 50000014,
+    "SHOEMAKER-LEVY 9-G": 50000015,
+    "SHOEMAKER-LEVY 9-F": 50000016,
+    "SHOEMAKER-LEVY 9-E": 50000017,
+    "SHOEMAKER-LEVY 9-D": 50000018,
+    "SHOEMAKER-LEVY 9-C": 50000019,
+    "SHOEMAKER-LEVY 9-B": 50000020,
+    "SHOEMAKER-LEVY 9-A": 50000021,
+    "SHOEMAKER-LEVY 9-Q1": 50000022,
+    "SHOEMAKER-LEVY 9-P2": 50000023,
+    "MENOETIUS": 120000617,
+    "QUETA": 120003548,
+    "DIMORPHOS": 120065803,
+    "PATROCLUS": 920000617,
+    "EURYBATES": 920003548,
+    "DIDYMOS": 920065803
+  }
+}
+
+
+def _load_kernels(generic, paths):
+    store = TextKernelStore()
+    if generic:
+        root = _data_root()
+        if not root.joinpath("manifest.json").is_file():
+            raise FileNotFoundError("Bundled kernel data missing. Place the shipped data directory beside "
+                                    "the standalone script or supply a local file with --kernel.")
+        manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
+        entries = {row["path"]: row for row in manifest["files"]}
+        for path in manifest["generic"]:
+            store.load(root.joinpath(*path.split("/")), bundled=entries[path])
+    if isinstance(paths, (str, Path)):
+        paths = [paths]
+    for path in paths or ():
+        store.load(Path(path))
+    return store
+
+
+def _normalize(name):
+    return " ".join(name.upper().split())
+
+
+def _body_names(store):
+    table = _body_table()
+    names = table["names"].copy()
+    spelling = {name: name for name in names}
+    custom = store.values.get("NAIF_BODY_NAME", ())
+    codes = store.values.get("NAIF_BODY_CODE", ())
+    if len(custom) != len(codes):
+        raise ValueError("NAIF_BODY_NAME and NAIF_BODY_CODE have different lengths")
+    for name, code in zip(custom, codes):
+        if not isinstance(name, str) or not isinstance(code, float) or not code.is_integer():
+            raise ValueError("Invalid custom NAIF body name or integer code")
+        key = _normalize(name)
+        names.pop(key, None)
+        names[key] = int(code)
+        spelling[key] = name.rstrip()
+    return names, {code: spelling[name] for name, code in names.items()}, table["toolkit"]
+
+
+def _resolve_body(store, body):
+    names, preferred, version = _body_names(store)
+    key = _normalize(str(body))
+    code = int(key) if re.fullmatch(r"[+-]?\d+", key) else names.get(key)
+    if code is None:
+        raise ValueError(f"Unknown NAIF body {body!r}")
+    return code, preferred.get(code), version
+
+
+def get_body_radii(body: str | int, *, kernel=None, kernel_generic: bool = False) -> tuple[float, ...]:
+    """Return the effective (a, b, c) radii in kilometres."""
+    store = _load_kernels(kernel_generic, kernel)
+    return store.radii(_resolve_body(store, body)[0])
+
+
+def list_bodies(*, kernel=None, kernel_generic: bool = False) -> dict[int, str | None]:
+    """Map IDs with valid radii to their preferred names, if known."""
+    return _available_bodies(_load_kernels(kernel_generic, kernel))
+
+
+def _available_bodies(store):
+    _, preferred, _ = _body_names(store)
+    result = {}
+    for key in store.values:
+        match = _RADII.fullmatch(key)
+        if match:
+            code = int(match[1])
+            try:
+                store.radii(code)
+            except ValueError:
+                continue
+            result[code] = preferred.get(code)
+    return dict(sorted(result.items()))
+
+
+"""Geometry of a body-fixed reference ellipsoid. Kernel lengths are kilometres."""
+import math
+
+import numpy as np
+from osgeo import osr
+
+
+def effective_axes(radii, method, spatial):
+    a, b, c = radii
+    if method in (None, "triaxial"):
+        if not spatial and a != b:
+            raise ValueError("A triaxial body requires an explicit 2D --ellipsoid approximation")
+        return radii
+    if method == "biaxial":
+        return ((a + b) / 2, (a + b) / 2, c)
+    if method == "mean-radius":
+        radius = sum(radii) / 3
+    elif method == "volume-equivalent":
+        radius = math.prod(radii) ** (1 / 3)
+    else:
+        raise ValueError(f"Unknown ellipsoid method {method!r}")
+    return (radius,) * 3
+
+
+def kernel_crs(name, axes, projection):
+    a, _, c = (v * 1000 for v in axes)
+    geog = osr.SpatialReference()
+    geog.SetGeogCS(name, name, name, a, 0 if a == c else a / (a - c))
+    if not projection:
+        return geog.ExportToWkt(["FORMAT=WKT2_2019"])
+    tokens = projection.split()
+    # Accept a single conversion on the kernel ellipsoid. Pipelines, grids,
+    # datum overrides and PROJ database references can replace that ellipsoid.
+    keys = [token.partition("=")[0] for token in tokens]
+    allowed = {"+proj", "+lat_0", "+lat_1", "+lat_2", "+lat_ts", "+lon_0",
+               "+k", "+k_0", "+x_0", "+y_0", "+zone", "+south", "+units"}
+    if (keys.count("+proj") != 1 or set(keys) - allowed or len(set(keys)) != len(keys)
+            or any(t.startswith("+units=") and t != "+units=m" for t in tokens)):
+        raise ValueError("Use a single metre projection with kernel-defined ellipsoid and datum")
+    result = osr.SpatialReference()
+    result.ImportFromProj4(f"{projection} +a={a:.17g} +b={c:.17g} +type=crs")
+    if not result.IsProjected():
+        raise ValueError("--projection requires a projected CRS conversion")
+    result.CopyGeogCSFrom(geog)
+    result.SetProjCS(f"{name} / {result.GetAttrValue('PROJECTION')}")
+    return result.ExportToWkt(["FORMAT=WKT2_2019"])
+
+
+def ellipsoid_points(directions, axes, latitude_type):
+    axes = np.asarray(axes)
+    if latitude_type == "planetographic":
+        return directions * axes**2 / np.linalg.norm(directions * axes, axis=1)[:, None]
+    return directions / np.linalg.norm(directions / axes, axis=1)[:, None]
+
+
+"""Binary protocol for the optional standalone Rust ray intersector."""
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+
+import numpy as np
+
+
+def rust_points(mesh, directions, origin, far, offset, batch):
+    binary = shutil.which("mkgraticule-ray")
+    if not binary:
+        raise RuntimeError("--ray-engine rust requires mkgraticule-ray on PATH")
+    try:
+        version = subprocess.check_output([binary, "--version"], text=True, stderr=subprocess.PIPE).split()
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError("Unable to query the mkgraticule-ray version") from exc
+    if len(version) != 3 or version[0] != "mkgraticule-ray" or version[2] != "MKGRAY01":
+        raise RuntimeError("Incompatible mkgraticule-ray protocol")
+    with tempfile.TemporaryDirectory(prefix="mkgraticule-rays-") as temp:
+        request, response = (Path(temp) / name for name in ("input", "hits"))
+        with request.open("wb") as stream:
+            stream.write(struct.pack("<8sQQQ", b"MKGRAY01", len(mesh.faces), len(directions), batch))
+            for first in range(0, len(mesh.faces), 65536):
+                np.asarray(mesh.vertices[mesh.faces[first:first + 65536]], dtype="<f8").tofile(stream)
+            for first in range(0, len(directions), batch):
+                d = directions[first:first + batch]
+                np.column_stack((origin + far * d, -d)).astype("<f8", copy=False).tofile(stream)
+        try:
+            subprocess.run([binary, request, response], check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(f"mkgraticule-ray failed: {exc.stderr.strip()}") from exc
+        with response.open("rb") as stream:
+            header = stream.read(16)
+            if len(header) != 16:
+                raise RuntimeError("Incomplete mkgraticule-ray response")
+            magic, threads = struct.unpack("<8sQ", header)
+            faces = np.fromfile(stream, dtype="<i8")
+        if magic != b"MKGRAY01" or len(faces) != len(directions) or np.any((faces < -1) | (faces >= len(mesh.faces))):
+            raise RuntimeError("Invalid response from mkgraticule-ray")
+    # Reconstruct locations with the same plane convention as the mesh
+    # intersectors. Tiny differences at coincident polar samples otherwise
+    # rotate the tube frames even when serialized edge coordinates agree.
+    from trimesh.intersections import planes_lines
+    from trimesh.util import unitize
+
+    points = np.full(directions.shape, np.nan)
+    hit = faces >= 0
+    for first in range(0, len(faces), batch):
+        indices = np.flatnonzero(hit[first:first + batch]) + first
+        if len(indices) == 0:
+            continue
+        triangles = faces[indices]
+        d = directions[indices]
+        locations, valid = planes_lines(mesh.vertices[mesh.faces[triangles, 0]], mesh.face_normals[triangles],
+                                        origin + far * d, unitize(-d))
+        points[indices[valid]] = locations + offset * d[valid]
+        hit[indices[~valid]] = False
+    return points, hit, {"backend_version": version[1], "rust_threads": threads}
+
 
 try:
     from osgeo import osr, ogr, gdal
@@ -39,9 +1134,6 @@ except ImportError:
     import ogr
     import gdal
 
-osr.UseExceptions()
-ogr.UseExceptions()
-gdal.UseExceptions()
 
 import os
 import sys
@@ -54,7 +1146,12 @@ import json
 import shlex
 import tempfile
 from datetime import datetime, timezone
-from contextlib import closing
+from contextlib import closing, ExitStack
+from contextvars import ContextVar
+from pathlib import Path
+import math
+import hashlib
+from numbers import Integral
 import numpy as np
 
 class CustomFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawTextHelpFormatter, argparse.MetavarTypeHelpFormatter):
@@ -133,7 +1230,7 @@ class _StoreGiven(argparse.Action):
         setattr(namespace, f"{self.dest}_given", True)
 
 
-def get_args():
+def get_args(argv=None):
     parser = argparse.ArgumentParser(
         formatter_class=CustomFormatter,
         description="Create planetary-scale graticules with multi-format labels for any GDAL/PROJ-supported CRS.",
@@ -143,9 +1240,9 @@ def get_args():
     )
 
     parser.add_argument("-v", "--version", action="version", version=__version__)
-    parser.add_argument("outfile", type=str, help="Set the output filename")
-    parser.add_argument("--dry-run", action="store_true", help="Validate and show the generation plan without writing files or asking for confirmation.")
-    parser.add_argument("--metadata", action="store_true", help="Record generation settings in the output (SQLite table or PLY comments).")
+    parser.add_argument("outfile", nargs="?", type=str, help="Set the output filename")
+    parser.add_argument("-dry", "--dry-run", action="store_true", help="Validate and show the generation plan without writing files or asking for confirmation.")
+    parser.add_argument("-meta", "--metadata", action="store_true", help="Record generation settings in the output (SQLite table or PLY comments).")
     parser.add_argument(
         "-f",
         "--format",
@@ -158,6 +1255,17 @@ def get_args():
              "  .gpkg -> gpkg, .sqlite -> spatialite, .ply -> ply.\n"
              "Defaults to gpkg if extension is ambiguous.",
     )
+    parser.add_argument("-k", "--kernel", type=str, action="append", help="Local text kernel (repeatable).")
+    parser.add_argument("-kgen", "--kernel-generic", action="store_true", help="Load the bundled generic PCK first.")
+    parser.add_argument("-b", "--body", type=str, help="NAIF body name or integer ID.")
+    inspect = parser.add_mutually_exclusive_group()
+    inspect.add_argument("--list-bodies", action="store_true", help="List bodies with valid radii and exit.")
+    inspect.add_argument("--kernel-info", action="store_true", help="Show sources and radii and exit.")
+    parser.add_argument("--ellipsoid", type=str, choices=["triaxial", "biaxial", "mean-radius", "volume-equivalent"])
+    parser.add_argument("--projection", type=str, help="PROJ conversion on the kernel ellipsoid.")
+    parser.add_argument("--coordinate-unit", type=str, choices=["km", "m"], help="Kernel PLY length unit (default km).")
+    parser.add_argument("--latitude-type", type=str, choices=["planetocentric", "planetographic"])
+    parser.add_argument("--ray-engine", type=str, choices=["auto", "embree", "trimesh", "rust"])
     ply_group = parser.add_argument_group("PLY fitted 3D graticule options")
     ply_group.add_argument(
         "--input-mesh",
@@ -165,7 +1273,7 @@ def get_args():
         dest="input_mesh",
         type=str,
         default=None,
-        help="[PLY only] Input OBJ/mesh shape model. Required when output format is ply.",
+        help="[PLY only] Input OBJ/mesh shape model for mesh-fitted PLY.",
     )
     ply_group.add_argument(
         "--mesh",
@@ -349,7 +1457,7 @@ def get_args():
         type=str,
         default=None,
         help="Set target spatial reference (IAU/EPSG code, PROJ/WKT string, or .wkt/.prj file).\
-            \nRequired for 2D output; no default. Not required for PLY.\
+            \nRequired for 2D output unless using kernel radii; no default. Not required for PLY.\
             \nSee https://spatialreference.org/",
     )
     parser.add_argument(
@@ -443,15 +1551,76 @@ def get_args():
         offset_distance=0.0, offset_fraction=0.0, extent_given=False, res_given=False, grid_given=False
     )
 
-    _reject_unknown_option_tokens(parser, sys.argv[1:])
-    args = parser.parse_args()
+    argv = sys.argv[1:] if argv is None else argv
+    _reject_unknown_option_tokens(parser, argv)
+    args = parser.parse_args(argv)
+    if args.list_bodies or args.kernel_info:
+        if args.outfile or not (args.kernel or args.kernel_generic):
+            parser.error("Kernel inspection requires --kernel or --kernel-generic and no output file")
+        if args.kernel_info and args.body is None:
+            parser.error("--kernel-info requires --body")
+        return args
+    if not args.outfile:
+        parser.error("the following arguments are required: outfile")
+    args.invocation = "CLI"
+    args.verbose = True
+    command = []
+    for token in argv:
+        option, separator, value = token.partition("=")
+        if separator and option.startswith("--") and os.path.isabs(value):
+            token = option + separator + os.path.basename(value)
+        elif os.path.isabs(token):
+            token = os.path.basename(token)
+        command.append(token)
+    args.command = shlex.join(command)
+    try:
+        _validate(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
 
+
+def _validate(args):
+    for key, options in (("units", ("degrees", "meters")), ("format", (None, "ply", "gpkg", "spatialite")),
+                         ("ray_engine", (None, "auto", "embree", "trimesh", "rust")),
+                         ("latitude_type", (None, "planetocentric", "planetographic")),
+                         ("coordinate_unit", (None, "m", "km"))):
+        if getattr(args, key) not in options:
+            raise ValueError(f"{key} must be one of {options}")
+    for key, length in (("grid", 2), ("res", 2), ("extent", 4), ("major", 2), ("origin", 3)):
+        values = getattr(args, key)
+        if values is not None and (len(values) != length or not all(math.isfinite(x) for x in values)):
+            raise ValueError(f"{key} requires {length} finite numbers")
+    for key in ("far_scale", "offset_distance", "offset_fraction", "tube_radius"):
+        if not math.isfinite(getattr(args, key)):
+            raise ValueError(f"{key} must be finite")
+    if not all(isinstance(getattr(args, key), Integral) for key in ("batch_size", "tube_segments")):
+        raise ValueError("batch_size and tube_segments must be integers")
+    if len(args.color) != 3 or not all(isinstance(c, Integral) and 0 <= c <= 255 for c in args.color):
+        raise ValueError("color requires three integer channels in 0..255")
+    has_kernel = bool(args.kernel or args.kernel_generic)
+    if has_kernel and (args.body is None or args.srs is not None or args.input_mesh is not None):
+        raise ValueError("Kernel generation requires --body and conflicts with --srs and --input-mesh")
+    if not has_kernel and any(v is not None for v in (args.body, args.ellipsoid, args.projection,
+                                                      args.coordinate_unit, args.latitude_type)):
+        raise ValueError("Kernel options require --kernel or --kernel-generic")
+    if args.ray_engine is not None and not args.input_mesh:
+        raise ValueError("--ray-engine requires an input mesh")
     fmt_key, _, _, _, _ = _resolve_output_format(args.outfile, args.format)
-    if fmt_key != "ply" and (args.srs is None or not args.srs.strip()):
-        parser.error("-s/-srs/--srs is required for 2D output (GeoPackage/SpatiaLite); "
+    if not has_kernel and fmt_key != "ply" and (args.srs is None or not args.srs.strip()):
+        raise ValueError("-s/-srs/--srs is required for 2D output (GeoPackage/SpatiaLite); "
                      "specify a CRS code, PROJ/WKT string, or .wkt/.prj file "
                      "(e.g. -srs IAU_2015:30100 for Moon).")
 
+    if args.ray_engine and fmt_key != "ply":
+        raise ValueError("--ray-engine applies only to mesh PLY output")
+    if has_kernel:
+        if fmt_key == "ply" and args.projection is not None:
+            raise ValueError("--projection requires 2D output")
+        if fmt_key != "ply" and (args.coordinate_unit or args.latitude_type == "planetocentric"):
+            raise ValueError("Kernel 2D grids use east longitude and geodetic latitude")
+        if args.units == "degrees" and not (-90 <= args.extent[3] < args.extent[1] <= 90):
+            raise ValueError("Latitude extent must be within [-90, 90]")
     if args.units == "meters":
         if not args.grid_given:
             args.grid = list(_METER_DEFAULT_GRID)
@@ -462,55 +1631,72 @@ def get_args():
     xres, yres = args.res
     for name, value in (("xstep", xstep), ("ystep", ystep), ("xres", xres), ("yres", yres)):
         if value <= 0:
-            parser.error(f"{name} must be > 0 (got {value}).")
+            raise ValueError(f"{name} must be > 0 (got {value}).")
 
     if args.units == "degrees":
         if xstep > 360:
-            parser.error(f"xstep must be <= 360 (got {xstep}).")
+            raise ValueError(f"xstep must be <= 360 (got {xstep}).")
         if ystep > 180:
-            parser.error(f"ystep must be <= 180 (got {ystep}).")
+            raise ValueError(f"ystep must be <= 180 (got {ystep}).")
     elif not args.extent_given:
-        parser.error("-u meters requires -e/--extent in projected CRS meters (ulx uly lrx lry).")
+        raise ValueError("-u meters requires -e/--extent in projected CRS meters (ulx uly lrx lry).")
     if args.far_scale <= 0:
-        parser.error(f"ray-scale must be > 0 (got {args.far_scale}).")
+        raise ValueError(f"ray-scale must be > 0 (got {args.far_scale}).")
     if args.batch_size <= 0:
-        parser.error(f"ray-batch must be > 0 (got {args.batch_size}).")
+        raise ValueError(f"ray-batch must be > 0 (got {args.batch_size}).")
     if args.tube_radius < 0:
-        parser.error(f"tube-rad must be >= 0 (got {args.tube_radius}).")
+        raise ValueError(f"tube-rad must be >= 0 (got {args.tube_radius}).")
     if args.tube_segments < 3:
-        parser.error(f"tube-seg must be >= 3 (got {args.tube_segments}).")
+        raise ValueError(f"tube-seg must be >= 3 (got {args.tube_segments}).")
 
     ulx, uly, lrx, lry = args.extent
     if ulx >= lrx:
-        parser.error(f"extent requires ulx < lrx (got ulx={ulx}, lrx={lrx}).")
+        raise ValueError(f"extent requires ulx < lrx (got ulx={ulx}, lrx={lrx}).")
     if uly <= lry:
-        parser.error(f"extent requires uly > lry (got uly={uly}, lry={lry}).")
+        raise ValueError(f"extent requires uly > lry (got uly={uly}, lry={lry}).")
 
     for name, value in (("lat-orig", args.lat_orig), ("lat-sp", args.lat_sp), ("lat-sp2", args.lat_sp2)):
         if value is not None and not (-90.0 <= value <= 90.0):
-            parser.error(f"{name} must be within [-90, 90] degrees (got {value}).")
+            raise ValueError(f"{name} must be within [-90, 90] degrees (got {value}).")
 
     if args.major is not None:
         xmajor, ymajor = args.major
         for name, value in (("xmajor", xmajor), ("ymajor", ymajor)):
             if value <= 0:
-                parser.error(f"{name} must be > 0 (got {value}).")
+                raise ValueError(f"{name} must be > 0 (got {value}).")
 
         xr = xmajor / xstep
         yr = ymajor / ystep
         if abs(xr - round(xr)) > 1e-9 or round(xr) < 1:
-            parser.error(
+            raise ValueError(
                 f"xmajor must be a natural-number multiple of xstep (got xmajor={xmajor}, xstep={xstep})."
             )
         if abs(yr - round(yr)) > 1e-9 or round(yr) < 1:
-            parser.error(
+            raise ValueError(
                 f"ymajor must be a natural-number multiple of ystep (got ymajor={ymajor}, ystep={ystep})."
             )
 
     return args
 
 
+_output_state = ContextVar("graticule_output", default=None)
+
+
+def _emit(*values, **kwargs):
+    state = _output_state.get()
+    if state is not None:
+        verbose, warnings = state
+        message = " ".join(str(value) for value in values).strip()
+        if message.startswith(("WARNING:", "[WARN]", "WARN:")):
+            warnings.append(message)
+        if not verbose:
+            return
+    print(*values, **kwargs)
+
+
 def progress_bar(i, range_values, strings, progress_bar_width=20):
+    if _output_state.get() is not None and not _output_state.get()[0]:
+        return
     total_lines = len(range_values)
     progress = int((i + 1) / total_lines * progress_bar_width)
     percent = (i + 1) / total_lines * 100
@@ -633,13 +1819,13 @@ def update_gpkg_spatial_ref_sys_with_wkt2_2019(gpkg_path: str, srs: osr.SpatialR
     """
     code = srs.GetAuthorityCode(None)
     if code is None:
-        print("WARN: target SRS has no authority code; skip gpkg_spatial_ref_sys.definition_12_063 update.")
+        _emit("WARN: target SRS has no authority code; skip gpkg_spatial_ref_sys.definition_12_063 update.")
         return
 
     try:
         srs_id = int(code)
     except ValueError:
-        print(f"WARN: authority code is not an integer ({code}); skip gpkg_spatial_ref_sys.definition_12_063 update.")
+        _emit(f"WARN: authority code is not an integer ({code}); skip gpkg_spatial_ref_sys.definition_12_063 update.")
         return
 
     wkt2_2019 = export_wkt2_2019(srs)
@@ -655,7 +1841,7 @@ def update_gpkg_spatial_ref_sys_with_wkt2_2019(gpkg_path: str, srs: osr.SpatialR
 
         cur.execute("SELECT COUNT(1) FROM gpkg_spatial_ref_sys WHERE srs_id = ?;", (srs_id,))
         if cur.fetchone()[0] == 0:
-            print(f"WARN: gpkg_spatial_ref_sys has no row with srs_id={srs_id}; skip definition_12_063 update.")
+            _emit(f"WARN: gpkg_spatial_ref_sys has no row with srs_id={srs_id}; skip definition_12_063 update.")
             con.commit()
             return
 
@@ -776,7 +1962,7 @@ def _quiet_gdal_reprojection_domain_errors():
         if "Full reprojection failed" in msg:
             return
 
-        sys.stderr.write(f"GDAL[{err_class}:{err_num}] {msg}\n")
+        _emit(f"GDAL[{err_class}:{err_num}] {msg}", file=sys.stderr)
 
     return handler
 
@@ -1009,14 +2195,21 @@ def _load_mesh(path):
     return mesh
 
 
-def _get_mesh_intersector(mesh):
+def _get_mesh_intersector(mesh, requested):
+    if requested == "rust":
+        return None, "rust"
+    if requested == "trimesh":
+        from trimesh.ray.ray_triangle import RayMeshIntersector
+        return RayMeshIntersector(mesh), "trimesh"
     try:
         from trimesh.ray.ray_pyembree import RayMeshIntersector
-        print("[INFO] Using Embree ray intersector: trimesh.ray.ray_pyembree")
+        _emit("[INFO] Using Embree ray intersector: trimesh.ray.ray_pyembree")
         return RayMeshIntersector(mesh), "embree"
     except Exception as exc:
-        print("[WARN] Embree intersector is not available.")
-        print(f"[WARN] Embree import failed: {exc}")
+        if requested == "embree":
+            raise RuntimeError("Requested Embree intersector is unavailable") from exc
+        _emit("[WARN] Embree intersector is not available.")
+        _emit(f"[WARN] Embree import failed: {exc}")
         try:
             import rtree  # noqa: F401
         except ImportError as rtree_exc:
@@ -1026,8 +2219,8 @@ def _get_mesh_intersector(mesh):
                 "or, on Linux/WSL/macOS conda environments, 'conda install -c conda-forge pyembree'. "
                 "Use 'conda install -c conda-forge rtree' only for small fallback jobs."
             ) from rtree_exc
-        print("[WARN] Falling back to trimesh default ray intersector. This can be slow and memory-heavy.")
-        return mesh.ray, "default"
+        _emit("[WARN] Falling back to trimesh default ray intersector. This can be slow and memory-heavy.")
+        return mesh.ray, "trimesh"
 
 
 def _estimate_radius_from_origin(mesh, origin):
@@ -1304,7 +2497,7 @@ def _make_tube_mesh_from_polylines(points, polylines_global, radius, segments=8)
     return np.asarray(tube_vertices, dtype=np.float64), np.asarray(tube_faces, dtype=np.int64)
 
 
-def _write_ply_edges(path, vertices, edges, color, metadata=None):
+def _write_ply_edges(path, vertices, edges, color, metadata=None, *, analytic=False):
     r, g, b = color
 
     with open(path, "w", encoding="utf-8") as f:
@@ -1312,7 +2505,7 @@ def _write_ply_edges(path, vertices, edges, color, metadata=None):
         f.write("format ascii 1.0\n")
         for key, value in (metadata or {}).items():
             f.write(f"comment mkgraticule {key}={json.dumps(value, ensure_ascii=True)}\n")
-        f.write("comment fitted latitude-longitude grid generated by ray intersection\n")
+        f.write("comment analytic ellipsoid graticule\n" if analytic else "comment fitted latitude-longitude grid generated by ray intersection\n")
         f.write(f"element vertex {len(vertices)}\n")
         f.write("property float x\n")
         f.write("property float y\n")
@@ -1332,7 +2525,7 @@ def _write_ply_edges(path, vertices, edges, color, metadata=None):
             f.write(f"{i} {j} {r} {g} {b}\n")
 
 
-def _write_ply_mesh(path, vertices, faces, color, metadata=None):
+def _write_ply_mesh(path, vertices, faces, color, metadata=None, *, analytic=False):
     r, g, b = color
 
     with open(path, "w", encoding="utf-8") as f:
@@ -1340,7 +2533,7 @@ def _write_ply_mesh(path, vertices, faces, color, metadata=None):
         f.write("format ascii 1.0\n")
         for key, value in (metadata or {}).items():
             f.write(f"comment mkgraticule {key}={json.dumps(value, ensure_ascii=True)}\n")
-        f.write("comment fitted latitude-longitude tube mesh generated by ray intersection\n")
+        f.write("comment analytic ellipsoid graticule\n" if analytic else "comment fitted latitude-longitude tube mesh generated by ray intersection\n")
         f.write(f"element vertex {len(vertices)}\n")
         f.write("property float x\n")
         f.write("property float y\n")
@@ -1360,7 +2553,7 @@ def _write_ply_mesh(path, vertices, faces, color, metadata=None):
 
 
 def _guard_slow_ply_raycast(engine_name, args, mesh, sample_count):
-    if engine_name == "embree" or args.allow_slow_raycast:
+    if engine_name != "trimesh" or args.allow_slow_raycast:
         return
 
     ray_face_product = int(sample_count) * int(len(mesh.faces))
@@ -1379,8 +2572,6 @@ def _guard_slow_ply_raycast(engine_name, args, mesh, sample_count):
 
 
 def _write_fitted_latlon_ply(args, outfile):
-    if args.input_mesh is None:
-        raise RuntimeError("PLY output requires --input-mesh/-mesh.")
 
     t0 = time.perf_counter()
 
@@ -1393,24 +2584,31 @@ def _write_fitted_latlon_ply(args, outfile):
     lat_min = min(lry, uly)
     lat_max = max(lry, uly)
 
-    print(f"[INFO] Loading mesh: {args.input_mesh}")
-    mesh = _load_mesh(args.input_mesh)
-
-    print(f"[INFO] Mesh vertices: {len(mesh.vertices)}")
-    print(f"[INFO] Mesh faces:    {len(mesh.faces)}")
-
     origin = np.asarray(args.origin, dtype=np.float64)
-    max_radius = _estimate_radius_from_origin(mesh, origin)
+    mesh = None
+    if args.axes is None:
+        _emit(f"[INFO] Loading mesh: {args.input_mesh}")
+        mesh = _load_mesh(args.input_mesh)
+        _emit(f"[INFO] Mesh vertices: {len(mesh.vertices)}")
+        _emit(f"[INFO] Mesh faces:    {len(mesh.faces)}")
+        max_radius = _estimate_radius_from_origin(mesh, origin)
+        t1 = time.perf_counter()
+        intersector, engine_name = _get_mesh_intersector(mesh, args.ray_engine or "auto")
+        import trimesh
+        if args.metadata or args.invocation == "API":
+            with open(args.input_mesh, "rb") as stream:
+                args.details["mesh_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+        args.details.update(mode="mesh", mesh_vertices=len(mesh.vertices), mesh_faces=len(mesh.faces),
+                            coordinate_unit="input mesh units", requested_ray_engine=args.ray_engine or "auto",
+                            trimesh_version=trimesh.__version__, latitude_type="planetocentric",
+                            longitude="positive-east")
+    else:
+        max_radius = max(args.axes)
+        t1 = time.perf_counter()
+        engine_name = intersector = None
     far_distance = max_radius * args.far_scale
     offset_distance = args.offset_distance + max_radius * args.offset_fraction
-
-    print(f"[INFO] Lat/lon origin:     {origin}")
-    print(f"[INFO] Max radius:         {max_radius:.9g}")
-    print(f"[INFO] Ray far distance:   {far_distance:.9g}")
-    print(f"[INFO] Offset distance:    {offset_distance:.9g}")
-
-    t1 = time.perf_counter()
-    intersector, engine_name = _get_mesh_intersector(mesh)
+    args.result.ray_engine = engine_name
     t2 = time.perf_counter()
 
     lat_specs = _make_ply_latitude_specs(
@@ -1436,27 +2634,29 @@ def _write_fitted_latlon_ply(args, outfile):
     if len(directions) == 0:
         raise RuntimeError("No PLY ray samples were generated.")
 
-    print(f"[INFO] Latitude lines:  {len(lat_specs)}")
-    print(f"[INFO] Longitude lines: {len(lon_specs)}")
-    print(f"[INFO] Total samples:   {len(directions)}")
-    _guard_slow_ply_raycast(engine_name, args, mesh, len(directions))
-
+    _emit(f"[INFO] Latitude lines:  {len(lat_specs)}")
+    _emit(f"[INFO] Longitude lines: {len(lon_specs)}")
+    _emit(f"[INFO] Total samples:   {len(directions)}")
     t3 = time.perf_counter()
-    points, hit_mask = _raycast_surface_points(
-        intersector=intersector,
-        directions=directions,
-        origin_xyz=origin,
-        far_distance=far_distance,
-        offset_distance=offset_distance,
-        batch_size=args.batch_size,
-    )
-
-    n_hit = int(np.count_nonzero(hit_mask))
-    n_miss = int(len(hit_mask) - n_hit)
-
-    print(f"[INFO] Ray hits:   {n_hit}")
-    print(f"[INFO] Ray misses: {n_miss}")
-
+    if mesh is None:
+        points = ellipsoid_points(directions, args.axes, args.latitude_type)
+        if offset_distance:
+            points += points / np.linalg.norm(points, axis=1)[:, None] * offset_distance
+        points += origin
+        hit_mask = np.ones(len(points), dtype=bool)
+    else:
+        _guard_slow_ply_raycast(engine_name, args, mesh, len(directions))
+        if engine_name == "rust":
+            points, hit_mask, info = rust_points(mesh, directions, origin, far_distance, offset_distance, args.batch_size)
+            args.details.update(info)
+        else:
+            points, hit_mask = _raycast_surface_points(intersector, directions, origin, far_distance,
+                                                      offset_distance, args.batch_size)
+        n_hit = int(np.count_nonzero(hit_mask))
+        n_miss = len(hit_mask) - n_hit
+        args.details.update(ray_engine=engine_name, ray_count=len(directions), ray_hits=n_hit, ray_misses=n_miss)
+        _emit(f"[INFO] Ray hits:   {n_hit}")
+        _emit(f"[INFO] Ray misses: {n_miss}")
     t4 = time.perf_counter()
     vertices, edges, polylines_global = _build_ply_vertices_and_edges(
         points=points,
@@ -1465,12 +2665,12 @@ def _write_fitted_latlon_ply(args, outfile):
         line_specs=line_specs,
     )
 
-    print(f"[INFO] Polyline vertices: {len(vertices)}")
-    print(f"[INFO] Polyline edges:    {len(edges)}")
-    print(f"[INFO] Polyline parts:    {len(polylines_global)}")
+    _emit(f"[INFO] Polyline vertices: {len(vertices)}")
+    _emit(f"[INFO] Polyline edges:    {len(edges)}")
+    _emit(f"[INFO] Polyline parts:    {len(polylines_global)}")
 
     if args.tube_radius > 0.0:
-        print(f"[INFO] Building tube mesh: radius={args.tube_radius}, segments={args.tube_segments}")
+        _emit(f"[INFO] Building tube mesh: radius={args.tube_radius}, segments={args.tube_segments}")
         tube_vertices, tube_faces = _make_tube_mesh_from_polylines(
             points=points,
             polylines_global=polylines_global,
@@ -1478,24 +2678,32 @@ def _write_fitted_latlon_ply(args, outfile):
             segments=args.tube_segments,
         )
 
-        print(f"[INFO] Tube vertices: {len(tube_vertices)}")
-        print(f"[INFO] Tube faces:    {len(tube_faces)}")
+        _emit(f"[INFO] Tube vertices: {len(tube_vertices)}")
+        _emit(f"[INFO] Tube faces:    {len(tube_faces)}")
         if len(tube_faces) == 0:
             raise RuntimeError("No tube faces were generated; the existing output is unchanged.")
-        _write_ply_mesh(outfile, tube_vertices, tube_faces, args.color, _generation_metadata(args) if args.metadata else None)
+        args.result.vertex_count = len(tube_vertices)
+        args.result.face_count = len(tube_faces)
+        args.details.update(vertex_count=len(tube_vertices), face_count=len(tube_faces))
+        _write_ply_mesh(outfile, tube_vertices, tube_faces, args.color, _generation_metadata(args) if args.metadata else None, analytic=mesh is None)
     else:
         if len(edges) == 0:
             raise RuntimeError("No fitted edges were generated; the existing output is unchanged.")
-        _write_ply_edges(outfile, vertices, edges, args.color, _generation_metadata(args) if args.metadata else None)
+        args.result.vertex_count = len(vertices)
+        args.result.edge_count = len(edges)
+        args.details.update(vertex_count=len(vertices), edge_count=len(edges))
+        _write_ply_edges(outfile, vertices, edges, args.color, _generation_metadata(args) if args.metadata else None, analytic=mesh is None)
 
+    args.result.metadata = _generation_metadata(args)
     t5 = time.perf_counter()
+    args.result.timings.update(mesh_load=t1-t0, intersector=t2-t1, directions=t3-t2, surface=t4-t3, geometry_and_write=t5-t4)
 
-    print("[TIME] load mesh:        %.3f s" % (t1 - t0))
-    print("[TIME] build intersector %.3f s  (%s)" % (t2 - t1, engine_name))
-    print("[TIME] build rays:       %.3f s" % (t3 - t2))
-    print("[TIME] raycast:          %.3f s" % (t4 - t3))
-    print("[TIME] build/write out:  %.3f s" % (t5 - t4))
-    print("[TIME] total:            %.3f s" % (t5 - t0))
+    _emit("[TIME] load mesh:        %.3f s" % (t1 - t0))
+    _emit("[TIME] build intersector %.3f s  (%s)" % (t2 - t1, engine_name))
+    _emit("[TIME] build rays:       %.3f s" % (t3 - t2))
+    _emit("[TIME] surface points:   %.3f s" % (t4 - t3))
+    _emit("[TIME] build/write out:  %.3f s" % (t5 - t4))
+    _emit("[TIME] total:            %.3f s" % (t5 - t0))
 
 def _ensure_point_layer(ds_mem, point_layer, point_layer_name, srs_target):
     """
@@ -1636,7 +2844,7 @@ def _ask_yes_no(question):
             return True
         if answer in ("n", "no"):
             return False
-        print("Please answer 'y' (yes) or 'n' (no).")
+        _emit("Please answer 'y' (yes) or 'n' (no).")
 
 
 def _confirm_output_size(args):
@@ -1660,7 +2868,7 @@ def _confirm_output_size(args):
     size = vertices * _BYTES_PER_VERTEX
 
     for msg in high:
-        print(f"NOTE: {msg}.", file=sys.stderr, flush=True)
+        _emit(f"NOTE: {msg}.", file=sys.stderr, flush=True)
 
     reasons = list(low)
     if size > _SIZE_CONFIRM_BYTES:
@@ -1668,8 +2876,8 @@ def _confirm_output_size(args):
     if not reasons:
         return
 
-    print("WARNING: " + "; ".join(reasons) + ".", file=sys.stderr)
-    print(
+    _emit("WARNING: " + "; ".join(reasons) + ".", file=sys.stderr)
+    _emit(
         f"  Estimated output: ~{_format_size(size)} ({vertices:,} vertices in {lines:,} lines; "
         "approximate, geometry only).",
         file=sys.stderr,
@@ -1677,10 +2885,12 @@ def _confirm_output_size(args):
     )
 
     if args.yes:
-        print("  Continuing because -y/--yes was given.", file=sys.stderr, flush=True)
+        _emit("  Continuing because -y/--yes was given.", file=sys.stderr, flush=True)
         return
+    if args.invocation == "API":
+        raise ValueError("Output size requires explicit approval with yes=True")
     if not sys.stdin.isatty():
-        print(
+        _emit(
             "  Aborted: standard input is not a terminal, so the confirmation cannot be asked.\n"
             "  Re-run interactively, or pass -y/--yes to continue without asking.",
             file=sys.stderr,
@@ -1688,7 +2898,7 @@ def _confirm_output_size(args):
         )
         sys.exit(1)
     if not _ask_yes_no("Continue? [y/N]: "):
-        print("Aborted: no output was written.", file=sys.stderr, flush=True)
+        _emit("Aborted: no output was written.", file=sys.stderr, flush=True)
         sys.exit(1)
 
 
@@ -1742,7 +2952,7 @@ def _write_meters_grid(args, outfile, ogr_driver_name, ds_create_opts, is_gpkg,
         ) if on
     ]
     if ignored:
-        print(
+        _emit(
             f"NOTE: {', '.join(ignored)} ignored with -u meters (no reprojection is performed).",
             file=sys.stderr,
             flush=True,
@@ -1768,8 +2978,8 @@ def _write_meters_grid(args, outfile, ogr_driver_name, ds_create_opts, is_gpkg,
     if layer is None:
         raise RuntimeError("Failed to create in-memory layer.")
 
-    print(export_pretty_wkt(t_srs_i))
-    print("=" * terminal_width)
+    _emit(export_pretty_wkt(t_srs_i))
+    _emit("=" * terminal_width)
 
     layer.CreateField(ogr.FieldDefn("row_no", ogr.OFTInteger))
     for name in ("x", "y"):
@@ -1813,7 +3023,7 @@ def _write_meters_grid(args, outfile, ogr_driver_name, ds_create_opts, is_gpkg,
             points=[(px, y) for px in x_samples],
         )
         row += 1
-    sys.stdout.write("\n")
+    _emit()
 
     for i, x in enumerate(xs):
         progress_bar(i, xs, "Processing Eastings: ")
@@ -1823,10 +3033,10 @@ def _write_meters_grid(args, outfile, ogr_driver_name, ds_create_opts, is_gpkg,
             points=[(x, py) for py in y_samples],
         )
         row += 1
-    sys.stdout.write("\n")
+    _emit()
 
-    print("=" * terminal_width)
-    print(f"Meter grid (no reprojection): {_srs_id_label(t_srs_i)}\n")
+    _emit("=" * terminal_width)
+    _emit(f"Meter grid (no reprojection): {_srs_id_label(t_srs_i)}\n")
 
     gdal.VectorTranslate(
         outfile,
@@ -1842,11 +3052,11 @@ def _write_meters_grid(args, outfile, ogr_driver_name, ds_create_opts, is_gpkg,
 
     if is_gpkg:
         if applied_overrides:
-            print("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.")
+            _emit("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.")
         else:
             update_gpkg_spatial_ref_sys_with_wkt2_2019(outfile, t_srs_i)
 
-    print("=" * terminal_width)
+    _emit("=" * terminal_width)
 
     layer = None
     ds_mem = None
@@ -1876,7 +3086,7 @@ def _show_quick_view(outfile):
         import matplotlib.pyplot as plt
         from matplotlib.collections import LineCollection
     except ImportError:
-        print(
+        _emit(
             "WARNING: -q/--qview requires matplotlib (e.g. 'conda install -c conda-forge matplotlib'); "
             "Quick View skipped.",
             file=sys.stderr,
@@ -1887,7 +3097,7 @@ def _show_quick_view(outfile):
     try:
         backend = matplotlib.get_backend().lower()
         if backend in _NON_INTERACTIVE_BACKENDS:
-            print(
+            _emit(
                 f"WARNING: -q/--qview needs an interactive matplotlib backend (current: '{backend}'); "
                 "Quick View skipped.",
                 file=sys.stderr,
@@ -1920,7 +3130,7 @@ def _show_quick_view(outfile):
         ds = None
 
         if not (major or minor or plain or points):
-            print("WARNING: nothing to show in Quick View (no features written).", file=sys.stderr, flush=True)
+            _emit("WARNING: nothing to show in Quick View (no features written).", file=sys.stderr, flush=True)
             return
 
         fig, ax = plt.subplots(figsize=(9, 7))
@@ -1944,10 +3154,10 @@ def _show_quick_view(outfile):
             fig.canvas.manager.set_window_title(f"mkgraticule Quick View - {os.path.basename(outfile)}")
         except Exception:
             pass
-        print("Quick View window opened (close the window to finish).", flush=True)
+        _emit("Quick View window opened (close the window to finish).", flush=True)
         plt.show()
     except Exception as exc:
-        print(f"WARNING: Quick View failed: {exc}", file=sys.stderr, flush=True)
+        _emit(f"WARNING: Quick View failed: {exc}", file=sys.stderr, flush=True)
 
 
 def _generation_metadata(args, crs_wkt=None):
@@ -1959,8 +3169,9 @@ def _generation_metadata(args, crs_wkt=None):
         "version": __version__,
         "implementation": "Python",
         "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "command": shlex.join(sys.argv[1:]),
-        "outfile": outfile,
+        "command": args.command,
+        "invocation": args.invocation,
+        "outfile": os.path.basename(outfile),
         "format": fmt_key,
         "units": args.units,
         "extent": args.extent,
@@ -1971,16 +3182,21 @@ def _generation_metadata(args, crs_wkt=None):
     if fmt_key == "ply":
         for key in ("input_mesh", "origin", "far_scale", "offset_distance", "offset_fraction",
                     "batch_size", "allow_slow_raycast", "color", "tube_radius", "tube_segments"):
-            record[key] = getattr(args, key)
+            if args.axes is not None and key in ("input_mesh", "far_scale", "batch_size", "allow_slow_raycast"):
+                continue
+            record[key] = os.path.basename(args.input_mesh) if key == "input_mesh" and args.input_mesh else getattr(args, key)
     else:
-        record.update(srs=args.srs, crs_wkt=crs_wkt, layer=args.layer or "grid", major=args.major,
+        record.update(srs=os.path.basename(args.srs) if os.path.isabs(args.srs) else args.srs, crs_wkt=crs_wkt, layer=args.layer or "grid", major=args.major,
                       override_lat_orig=args.lat_orig, override_lat_sp=args.lat_sp, override_lat_sp2=args.lat_sp2)
         if args.units == "degrees":
             record.update(skipfailures=args.skipfailures, partial_reprojection=args.partial_reprojection)
-        for name, value in re.findall(r'PARAMETER\["([^"]+)",\s*([-+0-9.eE]+)', crs_wkt):
+        for name, value in re.findall(r'PARAMETER\["([^"]+)",\s*([-+0-9.eE]+)', crs_wkt or ""):
             record["crs_parameter_" + re.sub(r"[^a-z0-9]", "", name.lower())] = float(value)
 
+    record.update(args.details)
     def text_value(value):
+        if isinstance(value, dict) or (isinstance(value, list) and value and isinstance(value[0], dict)):
+            return json.dumps(value, ensure_ascii=True, sort_keys=True)
         if value is None:
             return ""
         if isinstance(value, bool):
@@ -2024,43 +3240,122 @@ def _inspect_output(path, args):
 
 
 def _print_dry_run(args, outfile, fmt_key, srs=None):
-    print(f"Dry run: {outfile}")
-    print(f"Format: {fmt_key}; units: {args.units}")
-    print(f"CRS: {args.srs}" if fmt_key != "ply" else "Coordinates: input mesh coordinates (PLY)")
+    _emit(f"Dry run: {outfile}")
+    _emit(f"Format: {fmt_key}; units: {args.units}")
+    if fmt_key != "ply":
+        _emit(f"CRS: {args.srs}")
+    else:
+        _emit(f"Coordinates: {args.details.get('coordinate_unit', 'input mesh coordinates')} (PLY)")
     if srs is not None:
-        print(export_pretty_wkt(srs))
-    print(f"Extent (xmin ymax xmax ymin): {' '.join(map(str, args.extent))}")
-    print(f"Grid: {args.grid}; resolution: {args.res}; major: {args.major}")
+        args.details["crs_wkt"] = export_wkt2_2019(srs)
+        _emit(export_pretty_wkt(srs))
+    _emit(f"Extent (xmin ymax xmax ymin): {' '.join(map(str, args.extent))}")
+    _emit(f"Grid: {args.grid}; resolution: {args.res}; major: {args.major}")
     if fmt_key == "ply":
-        print(f"Input mesh: {args.input_mesh}")
-        print("PLY size and fitted geometry are not estimated; mesh loading and ray casting are not performed.")
+        if args.axes is not None:
+            _emit(f"Analytic ellipsoid axes: {args.axes}")
+        else:
+            _emit(f"Input mesh: {args.input_mesh}")
+        if args.axes is None:
+            _emit("PLY size and fitted geometry are not estimated; mesh loading and ray casting are not performed.")
     else:
         lines, vertices = _estimate_grid(args)
         if lines == 0:
             raise RuntimeError("No grid line falls inside the extent.")
-        print(f"Estimated lines: {lines:,}; vertices: {vertices:,}")
-        print(f"Estimated geometry size: {_format_size(vertices * _BYTES_PER_VERTEX)} (approximate, before reprojection)")
-    print(f"Metadata: {'enabled' if args.metadata else 'disabled'}")
-    print("Existing output would be replaced." if os.path.exists(outfile) else "A new output would be created.")
-    print("No files were written.")
+        _emit(f"Estimated lines: {lines:,}; vertices: {vertices:,}")
+        _emit(f"Estimated geometry size: {_format_size(vertices * _BYTES_PER_VERTEX)} (approximate, before reprojection)")
+    _emit(f"Metadata: {'enabled' if args.metadata else 'disabled'}")
+    _emit("Existing output would be replaced." if os.path.exists(outfile) else "A new output would be created.")
+    _emit("No files were written.")
 
 
 def main():
     args = get_args()
+    if args.list_bodies or args.kernel_info:
+        store = _load_kernels(args.kernel_generic, args.kernel)
+        for row in store.sources:
+            _emit(f"[INFO] {row['order']}. {row['file']} ({row['source']})")
+        if args.list_bodies:
+            for code, name in _available_bodies(store).items():
+                _emit(code, name or "", store.radii(code), "km")
+        else:
+            code, name, _ = _resolve_body(store, args.body)
+            _emit(code, name or "", store.radii(code), "km")
+        return
+    _execute(args)
+
+
+def _execute(args):
+    start = time.perf_counter()
+    fmt = _resolve_output_format(args.outfile, args.format)[0]
+    args.result = GraticuleResult(Path(args.outfile), fmt)
+    args.axes = None
+    args.details = {}
+    with ExitStack() as stack:
+        token = _output_state.set((args.verbose, args.result.warnings))
+        stack.callback(_output_state.reset, token)
+        for module in (gdal, ogr, osr):
+            if hasattr(module, "ExceptionMgr"):
+                stack.enter_context(module.ExceptionMgr())
+            elif not module.GetUseExceptions():
+                module.UseExceptions()
+                stack.callback(module.DontUseExceptions)
+        if args.kernel or args.kernel_generic:
+            _prepare_kernel(args, fmt)
+        _generate(args)
+    args.result.metadata.update(args.details)
+    args.result.elapsed_seconds = time.perf_counter() - start
+    return args.result
+
+
+def _prepare_kernel(args, fmt):
+    store = _load_kernels(args.kernel_generic, args.kernel)
+    code, name, version = _resolve_body(store, args.body)
+    radii = store.radii(code)
+    axes = effective_axes(radii, args.ellipsoid, fmt == "ply")
+    latitude = args.latitude_type or ("planetocentric" if fmt == "ply" else "planetographic")
+    unit = args.coordinate_unit or "km"
+    history = [
+        dict(order=index, line=line, operator=operator,
+             values=tuple({"date": v.spelling} if isinstance(v, DateToken) else v for v in values))
+        for index, line, operator, values in store.definitions[f"BODY{code}_RADII"]
+    ]
+    args.details.update(mode="analytic" if fmt == "ply" else "kernel-crs", kernel_reader="native",
+                        reader_version="1", kernels=store.sources, body_id=code, body_name=name,
+                        body_mapping_version=version, original_radii_km=radii, effective_radii_km=axes,
+                        radii_definitions=history,
+                        ellipsoid=args.ellipsoid or "native", latitude_type=latitude, longitude="positive-east")
+    for row in store.sources:
+        _emit(f"[INFO] {row['order']}. {row['file']} ({row['source']})")
+    _emit(f"[INFO] Body: {name or code} ({code}), radii (km): {radii}")
+    if fmt == "ply":
+        args.axes = np.asarray(axes) * (1000 if unit == "m" else 1)
+        args.latitude_type = latitude
+        args.details.update(coordinate_unit=unit)
+    else:
+        args.srs = kernel_crs(name or f"NAIF {code}", axes, args.projection)
+        args.details.update(coordinate_unit="m" if args.projection else "degrees")
+
+
+def _generate(args):
     if args.metadata and args.layer == "mkgraticule_metadata":
         raise RuntimeError("Layer name 'mkgraticule_metadata' is reserved when --metadata is enabled.")
     fmt_key, _, default_ext, _, _ = _resolve_output_format(args.outfile, args.format)
     outfile = args.outfile
     if os.path.splitext(outfile)[-1].lower() not in _EXT_FORMAT_MAP:
         outfile += default_ext
+    args.result.output_path = Path(outfile)
     if args.units == "meters":
         if fmt_key == "ply":
             raise RuntimeError("-u meters is not supported with PLY output.")
         _check_meters_units(args)
+    if not args.details:
+        args.details["mode"] = "mesh" if fmt_key == "ply" else "crs"
     if args.dry_run:
         _run(args, outfile)
+        args.result.metadata = _generation_metadata(args, args.details.get("crs_wkt"))
         return
-    if fmt_key != "ply":
+    if fmt_key != "ply" or args.axes is not None:
         _confirm_output_size(args)
     outdir = os.path.abspath(os.path.dirname(outfile) or ".")
     os.makedirs(outdir, exist_ok=True)
@@ -2071,10 +3366,12 @@ def main():
         counts = None
         if fmt_key != "ply":
             counts, crs_wkt = _inspect_output(staged, args)
+            args.result.feature_counts = counts
+            args.result.metadata = _generation_metadata(args, crs_wkt)
             if args.metadata:
                 with closing(sqlite3.connect(staged)) as con, con:
                     con.execute("CREATE TABLE mkgraticule_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-                    con.executemany("INSERT INTO mkgraticule_metadata VALUES (?, ?)", _generation_metadata(args, crs_wkt).items())
+                    con.executemany("INSERT INTO mkgraticule_metadata VALUES (?, ?)", args.result.metadata.items())
         if any(os.path.exists(outfile + suffix) for suffix in ("-wal", "-shm", "-journal")):
             raise RuntimeError("Output has SQLite journal files; close applications using it before retrying.")
         try:
@@ -2084,16 +3381,16 @@ def main():
                 f"Cannot replace '{outfile}'; the existing output is unchanged. "
                 "Close applications using it (such as QGIS) and retry."
             ) from None
-    print(f"Output: {outfile}")
+    _emit(f"Output: {outfile}")
     if counts is not None:
         if args.units == "meters":
-            print(f"Saved Northing (y) lines: {counts['y']}")
-            print(f"Saved Easting (x) lines: {counts['x']}")
+            _emit(f"Saved Northing (y) lines: {counts['y']}")
+            _emit(f"Saved Easting (x) lines: {counts['x']}")
         else:
-            print(f"Saved latitude lines: {counts['lat']}")
-            print(f"Saved longitude lines: {counts['lon']}")
-        print(f"Saved line features: {counts['lines']} (empty: {counts['empty']})")
-        print(f"Saved point features: {counts['points']}")
+            _emit(f"Saved latitude lines: {counts['lat']}")
+            _emit(f"Saved longitude lines: {counts['lon']}")
+        _emit(f"Saved line features: {counts['lines']} (empty: {counts['empty']})")
+        _emit(f"Saved point features: {counts['points']}")
     if args.qview and fmt_key != "ply":
         _show_quick_view(outfile)
 
@@ -2110,13 +3407,13 @@ def _run(args, outfile):
     fmt_key, ogr_driver_name, _, ds_create_opts, is_gpkg = _resolve_output_format(outfile, args.format)
 
     if fmt_key == "ply":
-        if args.input_mesh is None or not os.path.isfile(args.input_mesh):
+        if args.axes is None and (args.input_mesh is None or not os.path.isfile(args.input_mesh)):
             raise RuntimeError("PLY output requires an existing --input-mesh/-mesh file.")
         if args.dry_run:
             _print_dry_run(args, outfile, fmt_key)
             return
         if args.qview:
-            print("WARNING: -q/--qview is not supported with PLY output; ignored.", file=sys.stderr, flush=True)
+            _emit("WARNING: -q/--qview is not supported with PLY output; ignored.", file=sys.stderr, flush=True)
         _write_fitted_latlon_ply(args, outfile)
         return
 
@@ -2124,13 +3421,14 @@ def _run(args, outfile):
     if drv_out is None:
         raise RuntimeError(f"OGR driver '{ogr_driver_name}' is not available in this GDAL build.")
 
-    print("=" * terminal_width)
+    _emit("=" * terminal_width)
 
     #########################################################################
     # Spatial reference
     t_srs = args.srs
     t_srs_i = osr.SpatialReference()
     t_srs_i.SetFromUserInput(t_srs)
+    args.details.setdefault("coordinate_unit", t_srs_i.GetLinearUnitsName() if t_srs_i.IsProjected() else t_srs_i.GetAngularUnitsName())
 
     # Force traditional GIS axis order (x=lon, y=lat) for manual transformations
     if hasattr(osr, "OAMS_TRADITIONAL_GIS_ORDER"):
@@ -2222,11 +3520,11 @@ def _run(args, outfile):
                 "To force output, use -skipf/--skipfailures. "
                 "Combining -skipf with -p/--partial-reprojection may allow partially valid geometries to be written."
             )
-            print("\n" + msg + "\n", file=sys.stderr, flush=True)
+            _emit("\n" + msg + "\n", file=sys.stderr, flush=True)
             raise RuntimeError(msg)
 
         if args.skipfailures:
-            print(
+            _emit(
                 "\nWARNING: Projected CRS with near-global extent.\n"
                 "Some features may fall outside the projection domain and will be skipped "
                 "because -skipf/--skipfailures is enabled.\n"
@@ -2288,9 +3586,9 @@ def _run(args, outfile):
         raise RuntimeError("Failed to create in-memory layer.")
 
     # Print SRS (geographic base)
-    print(export_pretty_wkt(t_srs_geog))
+    _emit(export_pretty_wkt(t_srs_geog))
 
-    print("=" * terminal_width)
+    _emit("=" * terminal_width)
 
     # Field definition
     field_defn = ogr.FieldDefn("row_no", ogr.OFTInteger)
@@ -2405,7 +3703,7 @@ def _run(args, outfile):
         feat = None
         row += 1
 
-    sys.stdout.write("\n")
+    _emit()
 
     # Create features: longitude lines
     for i, lon in enumerate(longitudes):
@@ -2474,7 +3772,7 @@ def _run(args, outfile):
         feat = None
         row += 1
 
-    sys.stdout.write("\n")
+    _emit()
 
     # Add a projection-center label point (in target CRS) if available
     if projected and ct_to_target is not None and center_lat is not None and center_lon is not None:
@@ -2510,9 +3808,9 @@ def _run(args, outfile):
 
     #########################################################################
     # Write output
-    print("=" * terminal_width)
+    _emit("=" * terminal_width)
     if projected:
-        print(
+        _emit(
             f"Reprojection (on export): "
             f"{_srs_id_label(t_srs_geog)} "
             f"=> {('custom CRS' if applied_overrides else _srs_id_label(t_srs_i))}\n"
@@ -2525,10 +3823,10 @@ def _run(args, outfile):
                 override_parts.append(f"lat_sp={args.lat_sp}")
             if args.lat_sp2 is not None:
                 override_parts.append(f"lat_sp2={args.lat_sp2}")
-            print("Projection parameter overrides: " + ", ".join(override_parts) + "\n")
-        print(export_pretty_wkt(t_srs_i))
+            _emit("Projection parameter overrides: " + ", ".join(override_parts) + "\n")
+        _emit(export_pretty_wkt(t_srs_i))
     else:
-        print(
+        _emit(
             f"Export (no reprojection): "
             f"{_srs_id_label(t_srs_i)}\n"
         )
@@ -2548,9 +3846,9 @@ def _run(args, outfile):
 
     prev_partial = None
     if args.partial_reprojection:
-        prev_partial = gdal.GetConfigOption("OGR_ENABLE_PARTIAL_REPROJECTION")
-        gdal.SetConfigOption("OGR_ENABLE_PARTIAL_REPROJECTION", "TRUE")
-        print(
+        prev_partial = gdal.GetThreadLocalConfigOption("OGR_ENABLE_PARTIAL_REPROJECTION")
+        gdal.SetThreadLocalConfigOption("OGR_ENABLE_PARTIAL_REPROJECTION", "TRUE")
+        _emit(
             "NOTE: Partial reprojection enabled (-p/--partial-reprojection). "
             "Geometries may be truncated or split near projection domain limits.",
             file=sys.stderr,
@@ -2568,9 +3866,9 @@ def _run(args, outfile):
 
         if args.partial_reprojection:
             if prev_partial is None:
-                gdal.SetConfigOption("OGR_ENABLE_PARTIAL_REPROJECTION", None)
+                gdal.SetThreadLocalConfigOption("OGR_ENABLE_PARTIAL_REPROJECTION", None)
             else:
-                gdal.SetConfigOption("OGR_ENABLE_PARTIAL_REPROJECTION", prev_partial)
+                gdal.SetThreadLocalConfigOption("OGR_ENABLE_PARTIAL_REPROJECTION", prev_partial)
 
     # Write companion point layer if present
     if point_layer is not None and point_layer.GetFeatureCount() > 0:
@@ -2599,13 +3897,13 @@ def _run(args, outfile):
     # Post-run note only for domain-limited projected + near-global runs
     if projected and global_like and projection_is_domain_limited:
         if args.skipfailures:
-            print(
+            _emit(
                 "NOTE: Some graticule lines may be missing because they fell outside the projection domain.",
                 file=sys.stderr,
                 flush=True,
             )
         else:
-            print(
+            _emit(
                 "NOTE: Reprojection may fail for near-global extents in some projected CRS. "
                 "Use -e to restrict the extent, or -skipf/--skipfailures.",
                 file=sys.stderr,
@@ -2615,11 +3913,11 @@ def _run(args, outfile):
     # Add WKT2_2019 into gpkg_spatial_ref_sys.definition_12_063 (GPKG only)
     if is_gpkg:
         if applied_overrides:
-            print("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.")
+            _emit("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.")
         else:
             update_gpkg_spatial_ref_sys_with_wkt2_2019(outfile, t_srs_i)
 
-    print("=" * terminal_width)
+    _emit("=" * terminal_width)
 
     #########################################################################
     # Cleanup
@@ -2627,5 +3925,12 @@ def _run(args, outfile):
     point_layer = None
     ds_mem = None
 
+def _entrypoint():
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SystemExit(f"mkgraticule: {exc}") from None
+
+
 if __name__ == "__main__":
-    main()
+    _entrypoint()

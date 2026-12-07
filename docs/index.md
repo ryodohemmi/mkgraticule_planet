@@ -2,7 +2,7 @@
 
 Create planetary-scale graticules with multi-format labels for any **GDAL/PROJ-supported CRS** — exported as **GeoPackage**, **SpatiaLite**, or fitted **3D PLY**.
 
-A small CLI utility for generating latitude/longitude grids for planetary bodies using **IAU 2015 planetary coordinate systems**.
+The Python package provides a [public API](python-api.md) and supports [SPICE text kernels](kernels.md) alongside CRS-based and mesh-fitted graticules.
 
 Currently, two CLI implementations are available:
 

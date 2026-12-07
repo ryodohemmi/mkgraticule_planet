@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.0] - Unreleased
+
+### Added
+
+- Public `mkgraticule()` API with structured results and the same generation path as the CLI.
+- Native SPICE text-kernel reader, bundled NAIF PCK and verified body name/ID data.
+- Kernel-derived 2D CRS and analytic ellipsoid PLY output.
+- Experimental Rust mesh backend and independent SPICE and PLY validation tools.
+
+### Migration
+
+Existing v1.4 CRS and mesh commands retain their syntax and defaults. Kernel
+grids use `--kernel` or `--kernel-generic` with `--body`. Analytic PLY defaults
+to kilometres. Mesh PLY uses input units. The standalone Python script is
+generated from package sources. R retains its existing feature set.
+
 ## [1.4.0] - 2026-10-27
 
 ### Changed

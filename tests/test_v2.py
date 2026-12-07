@@ -1,0 +1,137 @@
+"""Core API, kernel and geometry regression tests without reference dependencies."""
+from contextlib import closing, redirect_stdout
+import io
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from osgeo import gdal, ogr, osr
+from mkgraticule_planet import get_body_radii, list_bodies, mkgraticule
+from mkgraticule_planet._kernels import DateToken, TextKernelStore
+from mkgraticule_planet._shape import ellipsoid_points
+
+
+class V2Tests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.kernel = self.directory / "mission.tf"
+        self.kernel.write_bytes(b"KPL/FK\r\nBODY401_RADII = 0\r\n\\begindata\r\n"
+                                b"NAIF_BODY_NAME += 'Demo Body'\r\nNAIF_BODY_CODE += 401\r\n"
+                                b"BODY401_RADII = ( 3d0, 2, 1 )\r\n"
+                                b"X = (10 @1972-JAN-1)\r\nx = 'Can''t //'\r\n")
+
+    def test_pool_is_atomic_and_case_sensitive(self):
+        store = TextKernelStore()
+        store.load(self.kernel)
+        self.assertEqual(store.values["x"], ("Can't //",))
+        self.assertEqual(store.values["X"], (10, DateToken("@1972-JAN-1")))
+        bad = self.directory / "bad"
+        for raw in (b"DAF/PCK", b"DAS/DSK", b"KPL/MK", b"\0",
+                    b"\\begindata\nKERNELS_TO_LOAD = 'other'",
+                    b"\\begindata\nX = 1\nY = (1 'a')", b"\\begindata\nX = (",
+                    b"\\begindata\nEMPTY = ()"):
+            bad.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                store.load(bad)
+            self.assertEqual(len(store.sources), 1)
+            self.assertIsInstance(store.values["X"][1], DateToken)
+
+    def test_names_and_precedence(self):
+        self.assertEqual(get_body_radii("  demo   body", kernel_generic=True, kernel=self.kernel), (3, 2, 1))
+        self.assertEqual(list_bodies(kernel=self.kernel), {401: "Demo Body"})
+        self.assertEqual(get_body_radii(401, kernel_generic=True), (13, 11.4, 9.1))
+        with self.assertRaisesRegex(ValueError, "Unknown"):
+            get_body_radii("demo body", kernel_generic=True)
+        self.kernel.write_text("\\begindata\nBODY1234567_RADII = (1 2 3)\n")
+        self.assertEqual(list_bodies(kernel=self.kernel), {1234567: None})
+        for values in ("1 2", "1 -2 3", "1 0 3", "'a' 'b' 'c'", "1 1 1D999"):
+            self.kernel.write_text(f"\\begindata\nBODY1234567_RADII = ({values})\n")
+            with self.assertRaises(ValueError):
+                get_body_radii(1234567, kernel=self.kernel)
+
+    def test_replaced_date_radius_provenance(self):
+        original = self.kernel.read_text()
+        self.kernel.write_text(original + "BODY401_RADII = @1972-JAN-1\nBODY401_RADII = (3 2 1)\n")
+        result = mkgraticule(self.directory / "history.ply", kernel=self.kernel, body=401,
+                             dry_run=True, metadata=True)
+        self.assertEqual(result.metadata["radii_definitions"][-2]["values"], ({"date": "@1972-JAN-1"},))
+
+    def test_cli_and_api_analytic(self):
+        for first, second, body in (("-kgen", "-k", "-b"), ("--kernel-generic", "--kernel", "--body")):
+            for radius in (0, .02):
+                cli = self.directory / "cli.ply"
+                command = [sys.executable, "-m", "mkgraticule_planet", second, str(self.kernel), first,
+                           body, "401", "-g", "20", "20", "-r", "5", "5", "-trad", str(radius), str(cli)]
+                out = subprocess.check_output(command, text=True)
+                self.assertLess(out.index("pck00011.tpc"), out.index("mission.tf"))
+                api = self.directory / "api.ply"
+                with redirect_stdout(io.StringIO()) as capture, patch.object(sys, "argv", None), patch("builtins.input", side_effect=AssertionError):
+                    result = mkgraticule(api, body=401, kernel=self.kernel, kernel_generic=True, grid=(20,20),
+                                         res=(5,5), tube_radius=radius)
+                self.assertEqual(capture.getvalue(), "")
+                self.assertEqual(cli.read_bytes(), api.read_bytes())
+                self.assertIsNone(result.ray_engine)
+                self.assertGreater(result.vertex_count, 0)
+                self.assertGreater(result.face_count if radius else result.edge_count, 0)
+                self.assertEqual(result.metadata["original_radii_km"], (3, 2, 1))
+                self.assertEqual(result.metadata["radii_definitions"][-1]["order"], 2)
+
+    def test_kernel_crs_units_and_conventions(self):
+        for ext, method, equator, pole in (("gpkg", "biaxial", 2500, 1000),
+                                          ("sqlite", "mean-radius", 2000, 2000),
+                                          ("gpkg", "volume-equivalent", 6**(1/3)*1000, 6**(1/3)*1000)):
+            with self.subTest(ext=ext, method=method):
+                file = self.directory / f"crs.{ext}"
+                result = mkgraticule(file, kernel=self.kernel, body=401, ellipsoid=method,
+                                     projection="+proj=eqc +lon_0=180", metadata=True,
+                                     extent=(0,10,10,0), grid=(5,5), res=(1,1))
+                self.assertEqual(result.feature_counts["lines"], 6)
+                with ogr.Open(str(file)) as ds:
+                    ref = ds.GetLayerByName("grid").GetSpatialRef()
+                    self.assertAlmostEqual(ref.GetSemiMajor(), equator, places=7)
+                    self.assertAlmostEqual(ref.GetSemiMinor(), pole, places=7)
+                    self.assertIn("Demo Body", ref.GetAttrValue("DATUM"))
+                    self.assertEqual(ref.GetLinearUnits(), 1)
+                with closing(sqlite3.connect(file)) as con:
+                    record = dict(con.execute("select key,value from mkgraticule_metadata"))
+                self.assertEqual(record["latitude_type"], "planetographic")
+                self.assertEqual(json.loads(record["kernels"])[0]["file"], self.kernel.name)
+                self.assertNotIn(str(self.directory), repr(record))
+
+    def test_geometric_truth_and_units(self):
+        d = np.array([[1,2,3],[-2,1,.3],[0,0,1],[1,0,0]], dtype=float)
+        d /= np.linalg.norm(d, axis=1)[:,None]
+        for axes in ((2,2,2), (3,3,1), (4,3,1)):
+            for kind in ("planetocentric","planetographic"):
+                pts = ellipsoid_points(d, axes, kind)
+                np.testing.assert_allclose(((pts/axes)**2).sum(axis=1), 1)
+                vector = pts if kind == "planetocentric" else pts / np.square(axes)
+                np.testing.assert_allclose(vector/np.linalg.norm(vector,axis=1)[:,None], d)
+        out = self.directory / "scaled.ply"
+        mkgraticule(out, kernel=self.kernel, body=401, coordinate_unit="m", offset_distance=10,
+                    extent=(0,10,10,0), res=(1,1), origin=(1,0,0))
+        self.assertEqual(out.read_text().split("end_header\n")[1].splitlines()[0],"3011.000000000 0.000000000 0.000000000")
+
+    def test_protection_and_gdal_state(self):
+        target = self.directory / "protected.gpkg"
+        target.write_bytes(b"original")
+        for extra in ({"ellipsoid": "triaxial"}, {"srs": "EPSG:4326"}, {"ray_engine":"rust"},
+                      {"ellipsoid":"biaxial", "projection":"+proj=eqc +datum=WGS84"},
+                      {"ellipsoid":"biaxial", "res":(.001,.001)}):
+            with self.assertRaises(ValueError), patch("builtins.input", side_effect=AssertionError):
+                mkgraticule(target, body=401, kernel=self.kernel, **extra)
+            self.assertEqual(target.read_bytes(), b"original")
+        before = [m.GetUseExceptions() for m in (gdal,ogr,osr)]
+        result = mkgraticule(target, body=401, kernel=self.kernel, ellipsoid="biaxial", dry_run=True)
+        self.assertEqual(before, [m.GetUseExceptions() for m in (gdal,ogr,osr)])
+        self.assertEqual(target.read_bytes(), b"original")
+        self.assertIsNone(result.feature_counts)
+        self.assertIn("GEOGCRS", result.metadata["crs_wkt"])

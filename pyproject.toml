@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools >= 68.0"]
+requires = ["setuptools >= 77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mkgraticule_planet"
-version = "1.4.0"
-description = "Create planetary-scale graticules with multi-format labels for any GDAL/PROJ-supported CRS — exported as GeoPackage, SpatiaLite, or fitted 3D PLY"
+version = "2.0.0"
+description = "Create planetary graticules from a CRS, shape mesh or SPICE text kernels as GeoPackage, SpatiaLite or 3D PLY"
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
 authors = [
     { name = "Ryodo Hemmi" },
@@ -56,3 +57,6 @@ mkgraticule_planet = "mkgraticule_planet.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+mkgraticule_planet = ["data/*.json", "data/generic_kernels/pck/*"]

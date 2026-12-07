@@ -7,8 +7,11 @@ identical binary output or identical geometries near projection-domain limits.
 
 | Capability | Python / GDAL | R / sf |
 | ---------- | ------------- | ------ |
+| Public API | `mkgraticule()` in the package | CLI |
+| SPICE text kernels and analytic PLY | Package and standalone Python | — |
+| Optional Rust mesh backend | Experimental, requires `mkgraticule-ray` | — |
 | GeoPackage / SpatiaLite | Yes | Yes |
-| 2D target CRS (`-s` / `-srs` / `--srs`) | Required; no default | Required; no default |
+| 2D target CRS (`-s` / `-srs` / `--srs`) | Required for CRS-based grids | Required; no default |
 | Degree-based graticules and projected metre grids | Yes | Yes |
 | Latitude/longitude labels, major/minor classification | Yes | Yes |
 | Full-360° endpoint de-duplication (`-nde`) | Yes | Yes |

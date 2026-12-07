@@ -1,0 +1,85 @@
+{
+  "reference": "win-trimesh.ply",
+  "candidate": "win-rust.ply",
+  "reference_sha256": "129d6cc2338394b258763a095aa4df82cda3a318a3e1eb87d9df3f05f75a8624",
+  "candidate_sha256": "129d6cc2338394b258763a095aa4df82cda3a318a3e1eb87d9df3f05f75a8624",
+  "reference_geometry": {
+    "surface_area": 3.914405100927812,
+    "degenerate_faces": 960,
+    "vertices": 13090,
+    "elements": 26128,
+    "components": 20,
+    "duplicate_vertices": 1738,
+    "bounds": [
+      [
+        -1.0099999904632568,
+        -1.0099999904632568,
+        -1.0099999904632568
+      ],
+      [
+        1.0099999904632568,
+        1.0099999904632568,
+        1.0099999904632568
+      ]
+    ]
+  },
+  "candidate_geometry": {
+    "surface_area": 3.914405100927812,
+    "degenerate_faces": 960,
+    "vertices": 13090,
+    "elements": 26128,
+    "components": 20,
+    "duplicate_vertices": 1738,
+    "bounds": [
+      [
+        -1.0099999904632568,
+        -1.0099999904632568,
+        -1.0099999904632568
+      ],
+      [
+        1.0099999904632568,
+        1.0099999904632568,
+        1.0099999904632568
+      ]
+    ]
+  },
+  "schema_match": true,
+  "connectivity_match": true,
+  "attributes_match": true,
+  "passed": true,
+  "scale": 1.0099999904632568,
+  "tolerance": 5.069999952316284e-07,
+  "mean_xyz": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "rmse_xyz": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "mean": 0.0,
+  "rmse": 0.0,
+  "median": 0.0,
+  "p95": 0.0,
+  "p99": 0.0,
+  "maximum": 0.0,
+  "relative_maximum": 0.0,
+  "above_tolerance": 0,
+  "fraction_above": 0.0,
+  "os": "Windows x86-64",
+  "rustc": "1.100.1",
+  "mesh": "trimesh.creation.icosphere(subdivisions=2)",
+  "grid": [
+    30,
+    30
+  ],
+  "res": [
+    3,
+    3
+  ],
+  "tube_radius": 0.01,
+  "engine_reference": "trimesh",
+  "engine_candidate": "rust"
+}

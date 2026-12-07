@@ -1,5 +1,6 @@
-"""mkgraticule_planet -- planetary graticule generator."""
+"""Planetary graticule generation."""
+from .api import GraticuleResult, mkgraticule
+from ._kernels import get_body_radii, list_bodies
 
-from mkgraticule_planet._cli import __version__
-
-__all__ = ["__version__"]
+__version__ = "2.0.0"
+__all__ = ["__version__", "GraticuleResult", "mkgraticule", "get_body_radii", "list_bodies"]

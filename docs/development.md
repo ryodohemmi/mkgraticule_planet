@@ -75,9 +75,16 @@ the **Tests** workflow in **Actions** and re-enable it. Do not rely on manual ru
 alone as a guarantee against this inactivity rule. See
 [GitHub's schedule documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
 
-The Python standalone file must remain byte-identical to
-`src/mkgraticule_planet/_cli.py`. Copy the implementation after editing it; the
-tests detect divergence.
 
-Before publishing the conda recipe, create the release tag and add the SHA-256 of
-its archive to `conda/meta.yaml`. A previous version's checksum must not be reused.
+Generate the standalone Python script after package changes with
+`python scripts/build_standalone.py`. Use `--check` to check parity.
+
+The scientific and distribution workflow exercises the core kernel tests,
+CSPICE comparison, Rust unit tests, end-to-end reference tests and package
+installation. The original workflow retains the Python/R integration matrix.
+See [validation](v2-validation.md) for reproduction.
+
+Use `conda build conda` for the local noarch recipe and
+`conda build rust/recipe` for the optional binary. For the feedstock,
+substitute the authorized release archive URL and its SHA-256 for the local
+source path.

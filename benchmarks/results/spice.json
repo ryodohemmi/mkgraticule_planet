@@ -1,0 +1,248 @@
+[
+  {
+    "sources": [
+      {
+        "file": "pck00011.tpc",
+        "type": "PCK",
+        "order": 1,
+        "sha256": "3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc",
+        "retrieved": "2026-12-07"
+      },
+      {
+        "file": "ryugu_v10.tpc",
+        "type": "PCK",
+        "order": 2,
+        "sha256": "5c06e668bbc96fdd1c7a5e027543a5b8f8b70d75bc2dbb5e171b24389d0db10c",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/pck/ryugu_v10.tpc",
+        "retrieved": "2026-12-07"
+      },
+      {
+        "file": "hyb2_v17.tf",
+        "type": "FK",
+        "order": 3,
+        "sha256": "500528729b07fd01772b029c6ae2054e457621bb601cbc92e62b9c9ff0a49e9f",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/fk/hyb2_v17.tf",
+        "retrieved": "2026-12-07"
+      },
+      {
+        "file": "hyb2_ryugu_v01.tf",
+        "type": "FK",
+        "order": 4,
+        "sha256": "b8ee12d7a1c4f90893a37ce264b5e1e7870b05f23e77fc26efe97bf2275f4662",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/fk/hyb2_ryugu_v01.tf",
+        "retrieved": "2026-12-07"
+      },
+      {
+        "file": "naif0012.tls",
+        "type": "LSK",
+        "order": 5,
+        "sha256": "678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls",
+        "retrieved": "2026-12-07"
+      },
+      {
+        "file": "hyb2_lidar_v03.ti",
+        "type": "IK",
+        "order": 6,
+        "sha256": "42eacd40317882338034c30769ce2977b28e4a32571571b36b4e0589683baf19",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/ik/hyb2_lidar_v03.ti",
+        "retrieved": "2026-12-07"
+      },
+      {
+        "file": "hyb2_20230214_v01.tsc",
+        "type": "SCLK",
+        "order": 7,
+        "sha256": "480c13ca2357d782a39ec4494f9b13e2c3744546cacc8ff5e469563214a4679d",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/sclk/hyb2_20230214_v01.tsc",
+        "retrieved": "2026-12-07"
+      }
+    ],
+    "variables": 703,
+    "numeric_variables": 639,
+    "string_variables": 64,
+    "retained_date_tokens": 29,
+    "radii_bodies": 96,
+    "verified_names": 712,
+    "verified_preferred": 557,
+    "max_relative_error": 8.387270569304286e-16,
+    "toolkit": "CSPICE_N0067",
+    "spiceypy": "8.4.0",
+    "reader": "1"
+  },
+  {
+    "sources": [
+      {
+        "file": "hyb2_20230214_v01.tsc",
+        "type": "SCLK",
+        "order": 1,
+        "sha256": "480c13ca2357d782a39ec4494f9b13e2c3744546cacc8ff5e469563214a4679d",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/sclk/hyb2_20230214_v01.tsc",
+        "retrieved": "2026-12-07"
+      }
+    ],
+    "variables": 10,
+    "numeric_variables": 10,
+    "string_variables": 0,
+    "retained_date_tokens": 1,
+    "radii_bodies": 0,
+    "verified_names": 692,
+    "verified_preferred": 539,
+    "max_relative_error": 8.387270569304286e-16,
+    "toolkit": "CSPICE_N0067",
+    "spiceypy": "8.4.0",
+    "reader": "1"
+  },
+  {
+    "sources": [
+      {
+        "file": "hyb2_lidar_v03.ti",
+        "type": "IK",
+        "order": 1,
+        "sha256": "42eacd40317882338034c30769ce2977b28e4a32571571b36b4e0589683baf19",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/ik/hyb2_lidar_v03.ti",
+        "retrieved": "2026-12-07"
+      }
+    ],
+    "variables": 29,
+    "numeric_variables": 13,
+    "string_variables": 16,
+    "retained_date_tokens": 0,
+    "radii_bodies": 0,
+    "verified_names": 692,
+    "verified_preferred": 539,
+    "max_relative_error": 0.0,
+    "toolkit": "CSPICE_N0067",
+    "spiceypy": "8.4.0",
+    "reader": "1"
+  },
+  {
+    "sources": [
+      {
+        "file": "hyb2_ryugu_v01.tf",
+        "type": "FK",
+        "order": 1,
+        "sha256": "b8ee12d7a1c4f90893a37ce264b5e1e7870b05f23e77fc26efe97bf2275f4662",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/fk/hyb2_ryugu_v01.tf",
+        "retrieved": "2026-12-07"
+      }
+    ],
+    "variables": 6,
+    "numeric_variables": 4,
+    "string_variables": 2,
+    "retained_date_tokens": 0,
+    "radii_bodies": 0,
+    "verified_names": 692,
+    "verified_preferred": 539,
+    "max_relative_error": 0.0,
+    "toolkit": "CSPICE_N0067",
+    "spiceypy": "8.4.0",
+    "reader": "1"
+  },
+  {
+    "sources": [
+      {
+        "file": "hyb2_v17.tf",
+        "type": "FK",
+        "order": 1,
+        "sha256": "500528729b07fd01772b029c6ae2054e457621bb601cbc92e62b9c9ff0a49e9f",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/fk/hyb2_v17.tf",
+        "retrieved": "2026-12-07"
+      }
+    ],
+    "variables": 119,
+    "numeric_variables": 73,
+    "string_variables": 46,
+    "retained_date_tokens": 0,
+    "radii_bodies": 0,
+    "verified_names": 712,
+    "verified_preferred": 557,
+    "max_relative_error": 0.0,
+    "toolkit": "CSPICE_N0067",
+    "spiceypy": "8.4.0",
+    "reader": "1"
+  },
+  {
+    "sources": [
+      {
+        "file": "naif0012.tls",
+        "type": "LSK",
+        "order": 1,
+        "sha256": "678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls",
+        "retrieved": "2026-12-07"
+      }
+    ],
+    "variables": 5,
+    "numeric_variables": 5,
+    "string_variables": 0,
+    "retained_date_tokens": 28,
+    "radii_bodies": 0,
+    "verified_names": 692,
+    "verified_preferred": 539,
+    "max_relative_error": 0.0,
+    "toolkit": "CSPICE_N0067",
+    "spiceypy": "8.4.0",
+    "reader": "1"
+  },
+  {
+    "sources": [
+      {
+        "file": "pck00011.tpc",
+        "type": "PCK",
+        "order": 1,
+        "sha256": "3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc",
+        "retrieved": "2026-12-07"
+      }
+    ],
+    "variables": 528,
+    "numeric_variables": 528,
+    "string_variables": 0,
+    "retained_date_tokens": 0,
+    "radii_bodies": 95,
+    "verified_names": 692,
+    "verified_preferred": 539,
+    "max_relative_error": 1.9471022075301166e-16,
+    "toolkit": "CSPICE_N0067",
+    "spiceypy": "8.4.0",
+    "reader": "1"
+  },
+  {
+    "sources": [
+      {
+        "file": "ryugu_v10.tpc",
+        "type": "PCK",
+        "order": 1,
+        "sha256": "5c06e668bbc96fdd1c7a5e027543a5b8f8b70d75bc2dbb5e171b24389d0db10c",
+        "source": "user-specified",
+        "url": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/pck/ryugu_v10.tpc",
+        "retrieved": "2026-12-07"
+      }
+    ],
+    "variables": 8,
+    "numeric_variables": 7,
+    "string_variables": 1,
+    "retained_date_tokens": 0,
+    "radii_bodies": 1,
+    "verified_names": 693,
+    "verified_preferred": 539,
+    "max_relative_error": 0.0,
+    "toolkit": "CSPICE_N0067",
+    "spiceypy": "8.4.0",
+    "reader": "1"
+  }
+]

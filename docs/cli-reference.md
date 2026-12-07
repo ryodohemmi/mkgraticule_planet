@@ -15,8 +15,8 @@ mkgraticule [options] outfile
 | `-l`, `--layer` | `grid` | ✓ | Output layer name (the companion point layer is `point`, or `<layer>_point` when `-l` is set). |
 | `-v`, `--version` | — | ✓ | Show the version and exit. |
 | `-h`, `--help` | — | ✓ | Show help and exit. |
-| `--dry-run` | off | ✓ | Validate and show settings and estimated 2D output size without writing or asking for confirmation. PLY checks options and mesh path only. |
-| `--metadata` | off | ✓ | Record generation settings in a `mkgraticule_metadata` table (PLY: header comments). |
+| `-dry`, `--dry-run` | off | ✓ | Validate and show settings and estimated 2D output size without writing or asking for confirmation. PLY checks options and mesh path only. |
+| `-meta`, `--metadata` | off | ✓ | Record generation settings in a `mkgraticule_metadata` table (PLY: header comments). |
 
 Existing files are replaced automatically after successful generation and
 validation. See [output safety and generation records](usage.md#output-safety-and-generation-records).
@@ -101,3 +101,20 @@ The previous long option names (`--mesh`, `--origin`, `--far-scale`, `--batch-si
 | `-q` with PLY output | Warning, `-q` ignored |
 | `-r` below the floor / output above 100 MB | Confirmation (see [Output size check](#output-size-check)) |
 | `-nde`, `-skipf`, `-p` with `-u meters` | Ignored (notice printed) |
+
+## Kernel and engine options (Python)
+
+| Option | Default | Effect |
+| ------ | ------- | ------ |
+| `-k`, `--kernel` *file* | — | Add a local text kernel. Repeat to load in the given order. |
+| `-kgen`, `--kernel-generic` | Off | Load the bundled constants first. |
+| `-b`, `--body` *name or ID* | — | Select the body. Required for kernel generation. |
+| `--list-bodies` | Off | Print IDs and radii in km. Omit the output path. |
+| `--kernel-info` | Off | Print loaded files and selected body radii. Omit the output path. |
+| `--ellipsoid` | Native | `triaxial`, `biaxial`, `volume-equivalent`, or `mean-radius`. |
+| `--projection` | Geographic | PROJ conversion on the kernel ellipsoid for 2D output. |
+| `--latitude-type` | Planetocentric for kernel PLY, geodetic for kernel 2D | `planetocentric` or `planetographic`. |
+| `--coordinate-unit` | km | Length unit for kernel PLY. Use `m` for metres. |
+| `--ray-engine` | `auto` | `auto`, `embree`, `trimesh` or experimental `rust` for mesh PLY. |
+
+See [SPICE text kernels](kernels.md) for coordinate definitions and supported syntax.

@@ -1,2 +1,5 @@
 .gitattributes text eol=lf
 *.md text eol=lf
+
+src/mkgraticule_planet/data/generic_kernels/pck/* -text
+src/mkgraticule_planet/data/*.json text eol=lf

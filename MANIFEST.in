@@ -1,0 +1,4 @@
+include THIRD_PARTY_NOTICES.md
+recursive-include rust Cargo.toml Cargo.lock *.rs
+include scripts/build_standalone.py scripts/build_body_ids.py
+include standalone/mkgraticule_planet.py standalone/mkgraticule_planet.R

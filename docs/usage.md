@@ -1,6 +1,6 @@
 # Usage
 
-From v1.4.0, **`-s` / `-srs` / `--srs` is required for GeoPackage and SpatiaLite output**,
+From v1.4.0, **`-s` / `-srs` / `--srs` is required for CRS-based GeoPackage and SpatiaLite output**,
 including `--dry-run`; there is no default CRS. Missing or blank CRS values stop
 before creating directories or replacing output. To retain the previous Moon
 CRS, add `-srs IAU_2015:30100` to older commands. For other bodies, specify the
@@ -231,3 +231,5 @@ Optional modes and safeguards are described on their own pages:
 - [Metre-based grids (`-u meters`)](metre-grids.md): a planar easting/northing grid written directly in a metre-based projected CRS.
 - [Quick View (`-q`)](quick-view.md): a window showing the whole grid right after the file is written.
 - [Output size check](cli-reference.md#output-size-check): a yes/no confirmation, with an estimated file size, when `-r` is below its recommended lower bound or the output would exceed 100 MB (`-y/--yes` skips it).
+
+See the [kernel guide](kernels.md) for kernel-derived CRS and analytic PLY examples.

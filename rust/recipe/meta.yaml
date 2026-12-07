@@ -1,0 +1,28 @@
+{% set version = "2.0.0" %}
+
+package:
+  name: mkgraticule-planet-rust
+  version: {{ version }}
+
+source:
+  path: ../..
+
+build:
+  number: 0
+  script: cargo install --offline --locked --path rust --root "$PREFIX"  # [unix]
+  script: cargo build --manifest-path rust/Cargo.toml --release --locked --offline && copy rust\target\release\mkgraticule-ray.exe "%LIBRARY_BIN%\mkgraticule-ray.exe"  # [win]
+
+requirements:
+  build:
+    - {{ compiler('rust') }}
+    - {{ compiler('c') }}
+
+test:
+  commands:
+    - mkgraticule-ray --version
+
+about:
+  home: https://github.com/ryodohemmi/mkgraticule_planet
+  summary: Optional experimental BVH ray engine for planetary graticules
+  license: Apache-2.0
+  license_file: LICENSE

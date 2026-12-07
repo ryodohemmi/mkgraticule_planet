@@ -1,0 +1,2597 @@
+{
+  "mesh": "ryugu.obj",
+  "mesh_sha256": "a01b276fa95585c1fbd1d1b91158479cba688ba841c4ed20db0024924006be23",
+  "system": "Linux-5.15.150.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "python": "3.13.1",
+  "logical_cpus": 12,
+  "ram_bytes": 16587616256,
+  "grid": 45.0,
+  "resolution": 6.0,
+  "offset_fraction": 0.001,
+  "threads": 4,
+  "batch": 64,
+  "tube_radius": 0.001,
+  "results": {
+    "edge": {
+      "v1-embree": {
+        "runs": [
+          {
+            "wall_seconds": 1.2602409340324812,
+            "peak_rss_mib": 205.8203125,
+            "stages": [
+              "[TIME] load mesh:        0.898 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          0.143 s",
+              "[TIME] build/write out:  0.004 s",
+              "[TIME] total:            1.045 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.1783088090014644,
+            "peak_rss_mib": 202.9765625,
+            "stages": [
+              "[TIME] load mesh:        0.824 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          0.152 s",
+              "[TIME] build/write out:  0.001 s",
+              "[TIME] total:            0.978 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.2572086490108632,
+            "peak_rss_mib": 202.375,
+            "stages": [
+              "[TIME] load mesh:        0.899 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          0.154 s",
+              "[TIME] build/write out:  0.003 s",
+              "[TIME] total:            1.056 s"
+            ]
+          }
+        ],
+        "median_seconds": 1.2572086490108632,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-edge.ply",
+            "candidate": "v1-embree-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      },
+      "v1-trimesh": {
+        "runs": [
+          {
+            "wall_seconds": 12.988104000978637,
+            "peak_rss_mib": 1774.828125,
+            "stages": [
+              "[TIME] load mesh:        0.876 s",
+              "[TIME] build intersector 0.000 s  (default)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          11.884 s",
+              "[TIME] build/write out:  0.003 s",
+              "[TIME] total:            12.763 s"
+            ]
+          },
+          {
+            "wall_seconds": 13.75977918796707,
+            "peak_rss_mib": 1771.5390625,
+            "stages": [
+              "[TIME] load mesh:        1.099 s",
+              "[TIME] build intersector 0.000 s  (default)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          12.374 s",
+              "[TIME] build/write out:  0.001 s",
+              "[TIME] total:            13.474 s"
+            ]
+          },
+          {
+            "wall_seconds": 15.482940746005625,
+            "peak_rss_mib": 1770.4453125,
+            "stages": [
+              "[TIME] load mesh:        1.273 s",
+              "[TIME] build intersector 0.000 s  (default)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          13.908 s",
+              "[TIME] build/write out:  0.001 s",
+              "[TIME] total:            15.183 s"
+            ]
+          }
+        ],
+        "median_seconds": 13.75977918796707,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-edge.ply",
+            "candidate": "v1-trimesh-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      },
+      "embree": {
+        "runs": [
+          {
+            "wall_seconds": 1.8987720489967614,
+            "peak_rss_mib": 201.6015625,
+            "stages": [
+              "[TIME] load mesh:        1.120 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.226 s",
+              "[TIME] build/write out:  0.002 s",
+              "[TIME] total:            1.347 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.897373954008799,
+            "peak_rss_mib": 204.984375,
+            "stages": [
+              "[TIME] load mesh:        1.209 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.198 s",
+              "[TIME] build/write out:  0.002 s",
+              "[TIME] total:            1.409 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.6950760440086015,
+            "peak_rss_mib": 203.5703125,
+            "stages": [
+              "[TIME] load mesh:        1.045 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.197 s",
+              "[TIME] build/write out:  0.001 s",
+              "[TIME] total:            1.243 s"
+            ]
+          }
+        ],
+        "median_seconds": 1.897373954008799,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-edge.ply",
+            "candidate": "embree-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "v1-trimesh": {
+            "reference": "v1-trimesh-edge.ply",
+            "candidate": "embree-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      },
+      "trimesh": {
+        "runs": [
+          {
+            "wall_seconds": 14.409775581967551,
+            "peak_rss_mib": 1780.71875,
+            "stages": [
+              "[TIME] load mesh:        1.084 s",
+              "[TIME] build intersector 0.000 s  (trimesh)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   12.843 s",
+              "[TIME] build/write out:  0.002 s",
+              "[TIME] total:            13.929 s"
+            ]
+          },
+          {
+            "wall_seconds": 22.09666827804176,
+            "peak_rss_mib": 1772.79296875,
+            "stages": [
+              "[TIME] load mesh:        1.471 s",
+              "[TIME] build intersector 0.000 s  (trimesh)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   19.987 s",
+              "[TIME] build/write out:  0.002 s",
+              "[TIME] total:            21.460 s"
+            ]
+          },
+          {
+            "wall_seconds": 17.71574665902881,
+            "peak_rss_mib": 1774.7421875,
+            "stages": [
+              "[TIME] load mesh:        1.424 s",
+              "[TIME] build intersector 0.000 s  (trimesh)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   15.693 s",
+              "[TIME] build/write out:  0.002 s",
+              "[TIME] total:            17.119 s"
+            ]
+          }
+        ],
+        "median_seconds": 17.71574665902881,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-edge.ply",
+            "candidate": "trimesh-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "v1-trimesh": {
+            "reference": "v1-trimesh-edge.ply",
+            "candidate": "trimesh-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      },
+      "rust-1": {
+        "runs": [
+          {
+            "wall_seconds": 2.3614297959720716,
+            "peak_rss_mib": 189.34765625,
+            "stages": [
+              "[TIME] load mesh:        1.431 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.246 s",
+              "[TIME] build/write out:  0.002 s",
+              "[TIME] total:            1.678 s"
+            ]
+          },
+          {
+            "wall_seconds": 2.1469587060273625,
+            "peak_rss_mib": 188.94921875,
+            "stages": [
+              "[TIME] load mesh:        1.340 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.237 s",
+              "[TIME] build/write out:  0.001 s",
+              "[TIME] total:            1.579 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.9399709309800528,
+            "peak_rss_mib": 188.73828125,
+            "stages": [
+              "[TIME] load mesh:        1.159 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.235 s",
+              "[TIME] build/write out:  0.001 s",
+              "[TIME] total:            1.395 s"
+            ]
+          }
+        ],
+        "median_seconds": 2.1469587060273625,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-edge.ply",
+            "candidate": "rust-1-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "v1-trimesh": {
+            "reference": "v1-trimesh-edge.ply",
+            "candidate": "rust-1-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "embree": {
+            "reference": "embree-edge.ply",
+            "candidate": "rust-1-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "trimesh": {
+            "reference": "trimesh-edge.ply",
+            "candidate": "rust-1-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      },
+      "rust-4": {
+        "runs": [
+          {
+            "wall_seconds": 1.774935968045611,
+            "peak_rss_mib": 189.44921875,
+            "stages": [
+              "[TIME] load mesh:        1.085 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.242 s",
+              "[TIME] build/write out:  0.002 s",
+              "[TIME] total:            1.329 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.7511828300193883,
+            "peak_rss_mib": 188.8046875,
+            "stages": [
+              "[TIME] load mesh:        1.096 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.223 s",
+              "[TIME] build/write out:  0.001 s",
+              "[TIME] total:            1.321 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.6515380929922685,
+            "peak_rss_mib": 189.41796875,
+            "stages": [
+              "[TIME] load mesh:        1.020 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.207 s",
+              "[TIME] build/write out:  0.001 s",
+              "[TIME] total:            1.228 s"
+            ]
+          }
+        ],
+        "median_seconds": 1.7511828300193883,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-edge.ply",
+            "candidate": "rust-4-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "v1-trimesh": {
+            "reference": "v1-trimesh-edge.ply",
+            "candidate": "rust-4-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "embree": {
+            "reference": "embree-edge.ply",
+            "candidate": "rust-4-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "trimesh": {
+            "reference": "trimesh-edge.ply",
+            "candidate": "rust-4-edge.ply",
+            "reference_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "candidate_sha256": "97d919fee9ce03536099183539ae726321683f679468e043806f8716d0073e9d",
+            "reference_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "total_length": 20.016586836665862,
+              "zero_length_edges": 120,
+              "duplicate_edges": 0,
+              "vertices": 579,
+              "elements": 570,
+              "components": 14,
+              "duplicate_vertices": 169,
+              "bounds": [
+                [
+                  -0.5026519298553467,
+                  -0.5126355290412903,
+                  -0.46022936701774597
+                ],
+                [
+                  0.5084335207939148,
+                  0.5030918121337891,
+                  0.4739260971546173
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.525254794193831,
+            "tolerance": 2.646273970969155e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      }
+    },
+    "tube": {
+      "v1-embree": {
+        "runs": [
+          {
+            "wall_seconds": 1.4974926540162414,
+            "peak_rss_mib": 204.03515625,
+            "stages": [
+              "[TIME] load mesh:        1.016 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          0.190 s",
+              "[TIME] build/write out:  0.060 s",
+              "[TIME] total:            1.266 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.5620098959770985,
+            "peak_rss_mib": 204.59375,
+            "stages": [
+              "[TIME] load mesh:        1.039 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          0.190 s",
+              "[TIME] build/write out:  0.060 s",
+              "[TIME] total:            1.289 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.7274072479922324,
+            "peak_rss_mib": 204.1796875,
+            "stages": [
+              "[TIME] load mesh:        1.164 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          0.233 s",
+              "[TIME] build/write out:  0.066 s",
+              "[TIME] total:            1.464 s"
+            ]
+          }
+        ],
+        "median_seconds": 1.5620098959770985,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-tube.ply",
+            "candidate": "v1-embree-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      },
+      "v1-trimesh": {
+        "runs": [
+          {
+            "wall_seconds": 14.976841666037217,
+            "peak_rss_mib": 1770.10546875,
+            "stages": [
+              "[TIME] load mesh:        1.096 s",
+              "[TIME] build intersector 0.000 s  (default)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          13.486 s",
+              "[TIME] build/write out:  0.079 s",
+              "[TIME] total:            14.660 s"
+            ]
+          },
+          {
+            "wall_seconds": 18.051820794004016,
+            "peak_rss_mib": 1772.67578125,
+            "stages": [
+              "[TIME] load mesh:        1.353 s",
+              "[TIME] build intersector 0.000 s  (default)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          16.260 s",
+              "[TIME] build/write out:  0.090 s",
+              "[TIME] total:            17.703 s"
+            ]
+          },
+          {
+            "wall_seconds": 22.60638040001504,
+            "peak_rss_mib": 1776.37109375,
+            "stages": [
+              "[TIME] load mesh:        1.697 s",
+              "[TIME] build intersector 0.000 s  (default)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] raycast:          20.429 s",
+              "[TIME] build/write out:  0.079 s",
+              "[TIME] total:            22.206 s"
+            ]
+          }
+        ],
+        "median_seconds": 18.051820794004016,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-tube.ply",
+            "candidate": "v1-trimesh-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      },
+      "embree": {
+        "runs": [
+          {
+            "wall_seconds": 1.611492334981449,
+            "peak_rss_mib": 201.74609375,
+            "stages": [
+              "[TIME] load mesh:        0.984 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.181 s",
+              "[TIME] build/write out:  0.059 s",
+              "[TIME] total:            1.224 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.8685969850048423,
+            "peak_rss_mib": 209.4296875,
+            "stages": [
+              "[TIME] load mesh:        1.086 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.229 s",
+              "[TIME] build/write out:  0.077 s",
+              "[TIME] total:            1.392 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.8522472810000181,
+            "peak_rss_mib": 203.5546875,
+            "stages": [
+              "[TIME] load mesh:        1.054 s",
+              "[TIME] build intersector 0.000 s  (embree)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.195 s",
+              "[TIME] build/write out:  0.080 s",
+              "[TIME] total:            1.330 s"
+            ]
+          }
+        ],
+        "median_seconds": 1.8522472810000181,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-tube.ply",
+            "candidate": "embree-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "v1-trimesh": {
+            "reference": "v1-trimesh-tube.ply",
+            "candidate": "embree-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      },
+      "trimesh": {
+        "runs": [
+          {
+            "wall_seconds": 18.522498970967717,
+            "peak_rss_mib": 1772.30078125,
+            "stages": [
+              "[TIME] load mesh:        1.228 s",
+              "[TIME] build intersector 0.000 s  (trimesh)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   16.574 s",
+              "[TIME] build/write out:  0.082 s",
+              "[TIME] total:            17.884 s"
+            ]
+          },
+          {
+            "wall_seconds": 18.62138084700564,
+            "peak_rss_mib": 1778.26171875,
+            "stages": [
+              "[TIME] load mesh:        1.812 s",
+              "[TIME] build intersector 0.000 s  (trimesh)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   16.142 s",
+              "[TIME] build/write out:  0.066 s",
+              "[TIME] total:            18.021 s"
+            ]
+          },
+          {
+            "wall_seconds": 16.05326747900108,
+            "peak_rss_mib": 1776.23828125,
+            "stages": [
+              "[TIME] load mesh:        1.205 s",
+              "[TIME] build intersector 0.000 s  (trimesh)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   14.308 s",
+              "[TIME] build/write out:  0.060 s",
+              "[TIME] total:            15.574 s"
+            ]
+          }
+        ],
+        "median_seconds": 18.522498970967717,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-tube.ply",
+            "candidate": "trimesh-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "v1-trimesh": {
+            "reference": "v1-trimesh-tube.ply",
+            "candidate": "trimesh-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      },
+      "rust-1": {
+        "runs": [
+          {
+            "wall_seconds": 1.8648146759951487,
+            "peak_rss_mib": 189.921875,
+            "stages": [
+              "[TIME] load mesh:        1.171 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.206 s",
+              "[TIME] build/write out:  0.062 s",
+              "[TIME] total:            1.439 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.7853950979770161,
+            "peak_rss_mib": 188.84765625,
+            "stages": [
+              "[TIME] load mesh:        1.087 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.209 s",
+              "[TIME] build/write out:  0.062 s",
+              "[TIME] total:            1.359 s"
+            ]
+          },
+          {
+            "wall_seconds": 2.0031399590079673,
+            "peak_rss_mib": 191.30078125,
+            "stages": [
+              "[TIME] load mesh:        1.245 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.228 s",
+              "[TIME] build/write out:  0.061 s",
+              "[TIME] total:            1.535 s"
+            ]
+          }
+        ],
+        "median_seconds": 1.8648146759951487,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-tube.ply",
+            "candidate": "rust-1-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "v1-trimesh": {
+            "reference": "v1-trimesh-tube.ply",
+            "candidate": "rust-1-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "embree": {
+            "reference": "embree-tube.ply",
+            "candidate": "rust-1-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "trimesh": {
+            "reference": "trimesh-tube.ply",
+            "candidate": "rust-1-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      },
+      "rust-4": {
+        "runs": [
+          {
+            "wall_seconds": 1.7496643569902517,
+            "peak_rss_mib": 190.921875,
+            "stages": [
+              "[TIME] load mesh:        1.061 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.226 s",
+              "[TIME] build/write out:  0.061 s",
+              "[TIME] total:            1.349 s"
+            ]
+          },
+          {
+            "wall_seconds": 1.7995438869693317,
+            "peak_rss_mib": 189.7421875,
+            "stages": [
+              "[TIME] load mesh:        1.022 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.000 s",
+              "[TIME] surface points:   0.219 s",
+              "[TIME] build/write out:  0.068 s",
+              "[TIME] total:            1.309 s"
+            ]
+          },
+          {
+            "wall_seconds": 2.183102046023123,
+            "peak_rss_mib": 191.81640625,
+            "stages": [
+              "[TIME] load mesh:        1.268 s",
+              "[TIME] build intersector 0.000 s  (rust)",
+              "[TIME] build rays:       0.001 s",
+              "[TIME] surface points:   0.287 s",
+              "[TIME] build/write out:  0.092 s",
+              "[TIME] total:            1.648 s"
+            ]
+          }
+        ],
+        "median_seconds": 1.7995438869693317,
+        "validation": {
+          "v1-embree": {
+            "reference": "v1-embree-tube.ply",
+            "candidate": "rust-4-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "v1-trimesh": {
+            "reference": "v1-trimesh-tube.ply",
+            "candidate": "rust-4-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "embree": {
+            "reference": "embree-tube.ply",
+            "candidate": "rust-4-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          },
+          "trimesh": {
+            "reference": "trimesh-tube.ply",
+            "candidate": "rust-4-tube.ply",
+            "reference_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "candidate_sha256": "658be17fbfda2d4de1317cdba56dff8cf17256ebfc16c15849496011fd280c00",
+            "reference_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "candidate_geometry": {
+              "surface_area": 0.1222065803371846,
+              "degenerate_faces": 96,
+              "vertices": 4650,
+              "elements": 9264,
+              "components": 14,
+              "duplicate_vertices": 330,
+              "bounds": [
+                [
+                  -0.5036500692367554,
+                  -0.5136351585388184,
+                  -0.4612106382846832
+                ],
+                [
+                  0.5093497633934021,
+                  0.5040764808654785,
+                  0.47492000460624695
+                ]
+              ]
+            },
+            "schema_match": true,
+            "connectivity_match": true,
+            "attributes_match": true,
+            "passed": true,
+            "scale": 0.5262401542868449,
+            "tolerance": 2.651200771434224e-07,
+            "mean_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rmse_xyz": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mean": 0.0,
+            "rmse": 0.0,
+            "median": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "maximum": 0.0,
+            "relative_maximum": 0.0,
+            "above_tolerance": 0,
+            "fraction_above": 0.0
+          }
+        }
+      }
+    }
+  },
+  "baseline_commit": "91e2d8982e3aa4c067ab93186d3658b67f1064ee",
+  "baseline_version": "1.4.0",
+  "candidate_version": "2.0.0",
+  "measured_date": "2026-12-07",
+  "cpu": "Intel Core i7-1355U",
+  "toolchain": {
+    "rustc": "1.100.1",
+    "profile": "release",
+    "trimesh": "4.12.2",
+    "embreex": "4.4.0",
+    "rtree": "1.4.1",
+    "numpy": "2.2.1",
+    "gdal": "3.10.1",
+    "scipy": "1.16.0",
+    "plyfile": "1.1.5"
+  },
+  "conditions": {
+    "extent": [
+      -180,
+      90,
+      180,
+      -90
+    ],
+    "color": [
+      255,
+      255,
+      255
+    ],
+    "origin": [
+      0,
+      0,
+      0
+    ],
+    "far_scale": 3,
+    "tube_segments": 8,
+    "offset_fraction": 0.001,
+    "no_duplicate_endpoint": false,
+    "repeats": 3
+  },
+  "mesh_vertices": 99846,
+  "mesh_faces": 196608,
+  "rays": 579,
+  "ray_misses": 0,
+  "mesh_source": "https://naif.jpl.nasa.gov/pub/naif/pds/pds4/hyb2/hyb2_spice/spice_kernels/dsk/ryugu_shape_spc_200k_v20200323.bds",
+  "source_sha256": "8af04c9aee94e5c9d49017043f7c50a140789d006ebfc46f155713567765db89"
+}

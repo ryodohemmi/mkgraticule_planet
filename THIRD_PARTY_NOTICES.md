@@ -1,0 +1,5 @@
+# NAIF data
+
+The Navigation and Ancillary Information Facility at NASA's Jet Propulsion Laboratory distributes the unmodified generic planetary constants kernel `pck00011.tpc` and its accompanying `aareadme.txt`. Their embedded citations identify the teams and publications that produced the underlying constants. The manifest under `src/mkgraticule_planet/data` records the source URLs, retrieval dates, sizes and SHA-256 digests. These files are distributed under the [NAIF rules](https://naif.jpl.nasa.gov/naif/rules.html), which permit redistribution of unmodified kernels.
+
+The name and ID table was generated from the [NAIF Integer ID Codes](https://naif.jpl.nasa.gov/pub/naif/toolkit_docs/C/req/naif_ids.html) and checked with CSPICE N0067. Apache-2.0 applies to the project's own code. Questions about this reader and its validation should be directed to this project. The SPICE system is developed by Caltech/JPL under contract to NASA. Please credit NAIF and the data producers in scientific use.

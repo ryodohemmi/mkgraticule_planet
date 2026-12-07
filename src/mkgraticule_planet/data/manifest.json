@@ -1,0 +1,32 @@
+{
+  "generic": [
+    "generic_kernels/pck/pck00011.tpc"
+  ],
+  "files": [
+    {
+      "path": "generic_kernels/pck/pck00011.tpc",
+      "version": "pck00011",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc",
+      "retrieved": "2026-12-07",
+      "size": 131226,
+      "sha256": "3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"
+    },
+    {
+      "path": "generic_kernels/pck/aareadme.txt",
+      "version": "2026-10-03",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/aareadme.txt",
+      "retrieved": "2026-12-07",
+      "size": 14188,
+      "sha256": "edc4fb94a9db7b295e21de9a542daf644db7b27dea83b135574374063d4099da"
+    },
+    {
+      "path": "naif_body_ids.json",
+      "version": "CSPICE_N0067",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/toolkit_docs/C/req/naif_ids.html",
+      "retrieved": "2026-12-07",
+      "size": 16603,
+      "sha256": "bc24a9038463291044ad8640b53d23ecf27eb6190d6a49979df885b85a0c1184"
+    }
+  ],
+  "terms": "https://naif.jpl.nasa.gov/naif/rules.html"
+}

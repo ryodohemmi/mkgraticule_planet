@@ -116,3 +116,11 @@ conda install -c conda-forge r-rvcg
 
 Or run `install.packages("Rvcg")` in R. Rvcg is optional for 2D GIS output and is
 not loaded during `--dry-run`. See [3D PLY](ply.md) for examples.
+
+## Experimental Rust engine (v2.0)
+
+Build the separate CLI binary with `cargo install --locked --offline --path rust`
+and add its directory to PATH. Select it with `--ray-engine rust`. The
+candidate Conda recipe is under `rust/recipe`. The standard Python package
+ships the generic PCK and the native reader. See [validation](v2-validation.md)
+for the build and test environments.
