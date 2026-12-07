@@ -85,14 +85,26 @@ a separate `mkgraticule-planet-rust` binary. Wheel and sdist use the same
 manifest and third-party notices as Conda. The local build and verification
 results do not establish availability in the public feedstock.
 
-The WSL2 Python and R regression suite passed, with the Windows file-lock
-case exercised on Windows for the Python entry points. Windows x86-64
-Rust built successfully and matched a trimesh Tube PLY on a synthetic
-sphere. In the Windows Conda environment, loading sf 1.1.3 with
-libgdal-core 3.13.3 fails with a MinGW pseudo-relocation error, including
-when running the unmodified v1 R script. Full Windows R validation is
-pending a working sf environment.
+The WSL2 Python and R regression suite passed. On native Windows x86-64,
+all 78 Python and R regression tests passed, including the
+file-lock case for the package, standalone Python, and standalone R.
+Windows Rust also matched a trimesh Tube PLY on a synthetic sphere.
 
-Release validation still requires the hosted CI matrix and release
-archive checks. macOS and ARM64 remain unverified locally. Full mission
+The native Windows test used Conda R 4.5.3, sf 1.1.3, GDAL 3.13.3 and
+PROJ 9.9.0. The Conda build of KernSmooth failed to load with a MinGW
+pseudo-relocation error. sf loads it through classInt. The tests ran with
+the official Windows build of KernSmooth 2.23-27 in a temporary
+`R_LIBS_USER` ahead of the Conda library.
+[Upstream report](https://github.com/conda-forge/r-base-feedstock/issues/428)
+and [Windows package](https://cran.r-project.org/bin/windows/contrib/4.5/KernSmooth_2.23-27.zip).
+
+The Rust build and unit test passed on the GitHub Actions macOS 26 ARM64
+runner. The packaged release archive and non-Rust functionality on macOS
+remain to be verified. Full mission
 frame/time calculations are outside text-reader coverage.
+
+The hosted checks passed for commit `3e847d3`. This includes the six
+Windows and Ubuntu Python/R matrix jobs, all seven scientific and
+distribution jobs, and the Read the Docs build.
+[Python and R regression run](https://github.com/ryodohemmi/mkgraticule_planet/actions/runs/47773605790)
+and [scientific and distribution run](https://github.com/ryodohemmi/mkgraticule_planet/actions/runs/47773606042).
