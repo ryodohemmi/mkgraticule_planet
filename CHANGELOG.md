@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-07
+
 ### Changed
 
 - Allow newer PROJ, R and sf versions in weekly and manual compatibility checks.
