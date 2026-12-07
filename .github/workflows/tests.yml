@@ -36,6 +36,27 @@ jobs:
           environment-file: ${{ (github.event_name == 'schedule' || inputs.fresh_environment) && 'tests/environment-compatibility.yml' || 'tests/environment.yml' }}
           create-args: python=${{ matrix.python }}
           cache-environment: ${{ github.event_name != 'schedule' && !inputs.fresh_environment }}
+      - name: Work around the affected Windows KernSmooth build
+        if: runner.os == 'Windows'
+        run: |
+          pwsh -NoProfile -Command '
+            $ErrorActionPreference = "Stop"
+            # This build predates the Rblas/Rlapack import libraries (conda-forge/r-base-feedstock#428).
+            $affected = "conda-meta/r-kernsmooth-2.23_27-r45h7b60e98_0.json"
+            if (!(Test-Path -LiteralPath (Join-Path $env:CONDA_PREFIX $affected))) {
+              return
+            }
+            $archive = Join-Path $env:RUNNER_TEMP "KernSmooth_2.23-27.zip"
+            $library = Join-Path $env:RUNNER_TEMP "cran-r-library"
+            $url = "https://packagemanager.posit.co/cran/2026-12-07/bin/windows/contrib/4.5/KernSmooth_2.23-27.zip"
+            Invoke-WebRequest -Uri $url -OutFile $archive -TimeoutSec 45
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne "B75C59E9DEE1989FA598983CFD8E83D23110FB445F022F95B6C5B53E2BA19EB3") {
+              throw "Unexpected SHA-256 for the KernSmooth archive"
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $library
+            "R_LIBS_USER=$library" >> $env:GITHUB_ENV
+            Write-Host "Using KernSmooth 2.23-27 from the frozen CRAN snapshot"
+          '
       - name: Report dependency versions
         run: |
           python - <<'PY'
@@ -46,7 +67,12 @@ jobs:
           print("PROJ (Python):", ".".join(map(str, (
               osr.GetPROJVersionMajor(), osr.GetPROJVersionMinor(), osr.GetPROJVersionMicro()))))
           PY
-          Rscript -e 'cat(R.version.string, "\n"); cat("sf:", as.character(packageVersion("sf")), "\n"); print(sf::sf_extSoftVersion())'
+          Rscript -e '
+            cat(R.version.string, "\n")
+            cat("sf:", as.character(packageVersion("sf")), "\n")
+            cat("KernSmooth:", find.package("KernSmooth", quiet = TRUE), "\n")
+            print(sf::sf_extSoftVersion())
+          '
           micromamba list
       - name: Install package
         run: python -m pip install --no-deps --no-build-isolation -e .
