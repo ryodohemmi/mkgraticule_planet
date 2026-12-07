@@ -6,7 +6,7 @@ suppressPackageStartupMessages({
   library(RSQLite)
 })
 
-VERSION <- "2.0.0"
+VERSION <- "2.0.1"
 args <- commandArgs(trailingOnly = TRUE)
 
 usage <- function(status = 0) {
