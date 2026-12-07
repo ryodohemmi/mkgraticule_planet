@@ -24,7 +24,7 @@ Full documentation: https://mkgraticule-planet.readthedocs.io/
 
 ## New in v2.0
 
-These examples apply to the v2.0 source build.
+These examples require v2.0 or later.
 
 ~~~sh
 mkgraticule phobos.ply -kgen --body PHOBOS
