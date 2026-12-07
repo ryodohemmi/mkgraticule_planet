@@ -47,11 +47,17 @@ does not exercise interactive Quick View windows or every OS/GDAL combination.
 ### Weekly dependency compatibility checks
 
 The same six configurations run every Monday at 03:17 UTC (12:17 JST) on the
-default branch. Scheduled runs disable the micromamba environment cache and
-resolve dependencies afresh from conda-forge. Push and pull request runs retain
-the environment cache. To run the same fresh-environment check manually, open
-**Actions > Tests > Run workflow** and enable **fresh_environment**. With that
-option unchecked, manual runs retain the cache too.
+default branch. Scheduled runs use `tests/environment-compatibility.yml` and
+resolve dependencies afresh from conda-forge with the cache disabled. This
+environment treats PROJ 9.9.0, R 4.5.3, and sf 1.1.3 as minimum versions.
+These minimums prevent the solver from selecting an older stack that lacks
+the tested IAU CRS support.
+
+Push and pull request runs use `tests/environment.yml`, pin those three
+versions, and retain the environment cache. To run the weekly compatibility
+check manually, open **Actions > Tests > Run workflow** and enable
+**fresh_environment**. A manual run with the option unchecked uses the
+pinned environment and cache.
 
 Every run logs the Python, Python-linked GDAL/PROJ, R and sf versions, sf's
 external library versions, and the complete conda package list before testing.

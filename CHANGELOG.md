@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- Allow newer PROJ, R and sf versions in weekly and manual compatibility checks.
+- Name the zero-longitude origin of kernel-derived WKT `Reference meridian`.
+
+### Fixed
+
+- Explain how to select a spherical 2D CRS when the effective polar radius exceeds the equatorial radius.
+
 ## [2.0.0] - 2026-12-07
 
 ### Added

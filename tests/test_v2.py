@@ -100,11 +100,31 @@ class V2Tests(unittest.TestCase):
                     self.assertAlmostEqual(ref.GetSemiMinor(), pole, places=7)
                     self.assertIn("Demo Body", ref.GetAttrValue("DATUM"))
                     self.assertEqual(ref.GetLinearUnits(), 1)
+                    self.assertEqual(ref.GetAttrValue("PRIMEM"), "Reference meridian")
+                    self.assertEqual(float(ref.GetAttrValue("PRIMEM", 1)), 0)
                 with closing(sqlite3.connect(file)) as con:
                     record = dict(con.execute("select key,value from mkgraticule_metadata"))
                 self.assertEqual(record["latitude_type"], "planetographic")
                 self.assertEqual(json.loads(record["kernels"])[0]["file"], self.kernel.name)
                 self.assertNotIn(str(self.directory), repr(record))
+
+    def test_prolate_kernel_requires_spherical_2d_crs(self):
+        self.kernel.write_text("KPL/PCK\n\\begindata\nBODY401_RADII = ( 10 10 12 )\n")
+        options = dict(kernel=self.kernel, body=401, extent=(0, 10, 10, 0), grid=(5, 5), res=(1, 1))
+        path = self.directory / "prolate.gpkg"
+        path.write_bytes(b"original")
+        for overrides in ({}, {"ellipsoid": "biaxial", "projection": "+proj=eqc"}):
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(
+                ValueError, r"polar radius.*--ellipsoid mean-radius.*--ellipsoid volume-equivalent"
+            ):
+                mkgraticule(path, **options, **overrides)
+            self.assertEqual(path.read_bytes(), b"original")
+
+        result = mkgraticule(path, **options, ellipsoid="mean-radius")
+        self.assertEqual(result.feature_counts["lines"], 6)
+        result = mkgraticule(path.with_suffix(".ply"), **options)
+        self.assertEqual(result.metadata["effective_radii_km"], (10, 10, 12))
+        self.assertGreater(result.edge_count, 0)
 
     def test_geometric_truth_and_units(self):
         d = np.array([[1,2,3],[-2,1,.3],[0,0,1],[1,0,0]], dtype=float)
@@ -135,3 +155,4 @@ class V2Tests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"original")
         self.assertIsNone(result.feature_counts)
         self.assertIn("GEOGCRS", result.metadata["crs_wkt"])
+        self.assertIn('PRIMEM["Reference meridian",0', result.metadata["crs_wkt"])

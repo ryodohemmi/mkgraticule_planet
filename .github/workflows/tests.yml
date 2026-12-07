@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       fresh_environment:
-        description: Resolve dependencies afresh without the environment cache
+        description: Test newer dependencies without the pinned CI environment or cache
         type: boolean
         default: false
 
@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: mamba-org/setup-micromamba@v3
         with:
-          environment-file: tests/environment.yml
+          environment-file: ${{ (github.event_name == 'schedule' || inputs.fresh_environment) && 'tests/environment-compatibility.yml' || 'tests/environment.yml' }}
           create-args: python=${{ matrix.python }}
           cache-environment: ${{ github.event_name != 'schedule' && !inputs.fresh_environment }}
       - name: Report dependency versions

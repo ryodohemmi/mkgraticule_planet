@@ -1036,8 +1036,13 @@ def effective_axes(radii, method, spatial):
 
 def kernel_crs(name, axes, projection):
     a, _, c = (v * 1000 for v in axes)
+    if c > a:
+        raise ValueError(
+            "The polar radius exceeds the effective equatorial radius and cannot define a 2D kernel CRS. "
+            "Use --ellipsoid mean-radius or --ellipsoid volume-equivalent."
+        )
     geog = osr.SpatialReference()
-    geog.SetGeogCS(name, name, name, a, 0 if a == c else a / (a - c))
+    geog.SetGeogCS(name, name, name, a, 0 if a == c else a / (a - c), "Reference meridian")
     if not projection:
         return geog.ExportToWkt(["FORMAT=WKT2_2019"])
     tokens = projection.split()
