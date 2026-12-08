@@ -16,6 +16,9 @@ build:
     - cargo install --offline --locked --no-track --path rust --root "$PREFIX/libexec/mkgraticule-planet"  # [unix]
     - cargo install --offline --locked --no-track --path rust --root "%PREFIX%\libexec\mkgraticule-planet"  # [win]
     - if errorlevel 1 exit /b 1  # [win]
+  entry_points:  # [win]
+    - mkgraticule = mkgraticule_planet.cli:main  # [win]
+    - mkgraticule_planet = mkgraticule_planet.cli:main  # [win]
 
 requirements:
   build:
