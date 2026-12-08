@@ -19,6 +19,11 @@ directories are created and existing output is preserved. PLY tests run without
 `-srs`. Python tests also cover partial write/replacement
 failures, projection skips and standalone source parity. Shared Python/R PLY tests
 check edge/tube output, sampled surface points, offsets, batches and invalid options.
+Headless Quick View tests verify that `-q` preserves PLY output and skips the
+preview on dry runs and failed writes. The Python API test also checks that the
+preview receives the centerline geometry after the final PLY file is in place.
+Matplotlib and R `rgl` tests render centerlines of different lengths without a GUI.
+The R test checks that the scene records separate line segments at equal XYZ scale.
 R tests also simulate partial-write and replacement failures to verify that the
 original file survives and staging directories are removed.
 Custom PROJ, WKT1/WKT2 strings and WKT/PRJ files are checked for CRS and coordinate
@@ -40,7 +45,7 @@ with Python 3.11, 3.12 and 3.13 and R in conda-forge environments (six combinati
 The workflow matrix selects the Python versions; the environment file sets only
 the minimum version for local test environments.
 CI requires R tests and sets
-`MKGRATICULE_REQUIRE_PLY=1` to fail if Python PLY dependencies or Rvcg are unavailable, and checks
+`MKGRATICULE_REQUIRE_PLY=1` to fail if Python PLY dependencies, Rvcg or `rgl` are unavailable, and checks
 the installed command entry points. The suite
 does not exercise interactive Quick View windows or every OS/GDAL combination.
 

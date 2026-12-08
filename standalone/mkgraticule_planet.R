@@ -79,7 +79,7 @@ usage <- function(status = 0) {
     "      Answer yes to the output-size confirmation (needed when stdin is not a terminal).\n",
     "  -q, --qview\n",
     "      Quick View: after writing the output, open a window showing the whole grid\n",
-    "      (close the window to finish).\n",
+    "      (3D centerlines for PLY require rgl; close the window to finish).\n",
     "  -skipf, --skipfailures\n",
     "      Skip features that fail reprojection.\n",
     "  -p, --partial-reprojection\n",
@@ -1254,6 +1254,34 @@ quick_view <- function(path, line_layer, point_layer = NULL) {
   invisible(NULL)
 }
 
+plot_ply_centerlines <- function(path, preview) {
+  coords <- do.call(rbind, lapply(preview$polylines, function(line) {
+    rbind(preview$points[line, , drop = FALSE], NA_real_)
+  }))
+  rgl::plot3d(coords, type = "l", col = "grey30", aspect = "iso",
+              xlab = "X", ylab = "Y", zlab = "Z", main = basename(path))
+}
+
+quick_view_ply <- function(path, preview) {
+  tryCatch({
+    if (!requireNamespace("rgl", quietly = TRUE)) {
+      stop("PLY Quick View requires rgl (install.packages('rgl')).")
+    }
+    device <- rgl::open3d(mouseMode = c("none", "trackball", "zoom", "fov", "pull"))
+    on.exit(if (device %in% rgl::rgl.dev.list()) rgl::close3d(device), add = TRUE)
+    devices <- rgl::rgl.dev.list()
+    if (!device %in% devices[names(devices) != "null"]) {
+      stop("PLY Quick View needs an interactive rgl device.")
+    }
+    plot_ply_centerlines(path, preview)
+    cat("Quick View window opened (close the window to finish).\n")
+    while (device %in% rgl::rgl.dev.list()) Sys.sleep(0.2)
+  }, error = function(e) {
+    message(sprintf("WARNING: Quick View failed: %s", conditionMessage(e)))
+  })
+  invisible(NULL)
+}
+
 ply_settings <- function(opts) {
   defaults <- list(origin = c(0, 0, 0), "far-scale" = 3, "offset-distance" = 0,
                    "offset-fraction" = 0, "batch-size" = 200000, "tube-radius" = 0, "tube-segments" = 8)
@@ -1366,7 +1394,7 @@ ply_tubes <- function(points, polylines, radius, segments) {
   list(vertices = do.call(rbind, vertices), elements = do.call(rbind, faces))
 }
 
-write_fitted_ply <- function(output, settings, grid, res, extent, nde, metadata = NULL) {
+write_fitted_ply <- function(output, settings, grid, res, extent, nde, metadata = NULL, preview = FALSE) {
   if (!requireNamespace("Rvcg", quietly = TRUE)) stop("PLY output requires Rvcg: install.packages('Rvcg') or conda install -c conda-forge r-rvcg.")
   mesh <- Rvcg::vcgImport(settings$input_mesh, updateNormals = FALSE, clean = TRUE, silent = TRUE)
   if (is.null(mesh$it) || ncol(mesh$it) == 0L || any(!is.finite(mesh$vb))) stop("Input mesh has no finite triangular surface.")
@@ -1454,6 +1482,8 @@ write_fitted_ply <- function(output, settings, grid, res, extent, nde, metadata 
     writeLines(if (tube) paste("3", text) else paste(text, paste(rgb, collapse = " ")), con)
   }
   cat(sprintf("Saved PLY vertices: %d; %s: %d; ray hits: %d; ray misses: %d\n", nrow(vertices), if (tube) "faces" else "edges", nrow(elements), sum(hit), sum(!hit)))
+  if (preview) return(list(points = points, polylines = polylines))
+  invisible(NULL)
 }
 
 reproject_grid <- function(grid, crs, skip, partial) {
@@ -1571,7 +1601,7 @@ if (identical(out_info$format, "ply")) {
                    batch_size = settings[["batch-size"]], color = settings$color,
                    tube_radius = settings[["tube-radius"]], tube_segments = settings[["tube-segments"]])
   }
-  if (isTRUE(opts[["qview"]])) message("WARNING: -q/--qview is not supported with PLY output; ignored.")
+  qview <- isTRUE(opts[["qview"]])
   if (isTRUE(opts[["ray-slow"]])) message("NOTE: --ray-slow is not needed by the Rvcg accelerator; ignored.")
   outdir <- dirname(output)
   dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
@@ -1579,9 +1609,10 @@ if (identical(out_info$format, "ply")) {
   if (!dir.create(staging)) stop("Cannot create staging directory.")
   on.exit(unlink(staging, recursive = TRUE), add = TRUE)
   staged <- file.path(staging, basename(output))
-  write_fitted_ply(staged, settings, grid, res, extent, nde, record)
+  preview <- write_fitted_ply(staged, settings, grid, res, extent, nde, record, preview = qview)
   if (!file.rename(staged, output)) stop(sprintf("Cannot replace '%s'; the existing output is unchanged. Close applications using it and retry.", output))
   cat(sprintf("Output: %s\n", output))
+  if (qview) quick_view_ply(output, preview)
   return(invisible(NULL))
 }
 

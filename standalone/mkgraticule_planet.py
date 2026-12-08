@@ -1496,7 +1496,7 @@ def get_args(argv=None):
         "--qview",
         action="store_true",
         help="Quick View: after writing the output, open a window showing the whole grid\
-            \n(requires matplotlib; close the window to finish).",
+            \n(3D centerlines for PLY; requires matplotlib; close the window to finish).",
     )
     parser.add_argument(
         "-skipf",
@@ -2709,6 +2709,8 @@ def _write_fitted_latlon_ply(args, outfile):
     _emit("[TIME] surface points:   %.3f s" % (t4 - t3))
     _emit("[TIME] build/write out:  %.3f s" % (t5 - t4))
     _emit("[TIME] total:            %.3f s" % (t5 - t0))
+    if args.qview:
+        return points, polylines_global
 
 def _ensure_point_layer(ds_mem, point_layer, point_layer_name, srs_target):
     """
@@ -3080,7 +3082,31 @@ def _geom_parts(geom):
             yield from _geom_parts(geom.GetGeometryRef(k))
 
 
-def _show_quick_view(outfile):
+def _plot_ply_quick_view(fig, outfile, points, polylines):
+    from mpl_toolkits.mplot3d.art3d import Line3DCollection
+
+    lines = [points[indices] for indices in polylines]
+    lower = np.min([line.min(axis=0) for line in lines], axis=0)
+    upper = np.max([line.max(axis=0) for line in lines], axis=0)
+    ax = fig.add_subplot(projection="3d")
+    # Set bounds explicitly because the polylines may have different lengths.
+    ax.add_collection(Line3DCollection(lines, colors="0.3", linewidths=0.7), autolim=False)
+    ax.auto_scale_xyz(*zip(lower, upper))
+    limits = ax.get_xlim3d(), ax.get_ylim3d(), ax.get_zlim3d()
+    ax.set_box_aspect([high - low for low, high in limits])
+    ax.set(xlabel="X", ylabel="Y", zlabel="Z", title=os.path.basename(outfile))
+
+
+def _show_quick_view_window(plt, fig, outfile, *, block=None):
+    try:
+        fig.canvas.manager.set_window_title(f"mkgraticule Quick View - {os.path.basename(outfile)}")
+    except Exception:
+        pass
+    _emit("Quick View window opened (close the window to finish).", flush=True)
+    plt.show(block=block)
+
+
+def _show_quick_view(outfile, ply_preview=None):
     """Open a window showing the whole grid written to outfile (-q/--qview).
 
     The output file is already written when this runs, so any problem here is
@@ -3108,6 +3134,12 @@ def _show_quick_view(outfile):
                 file=sys.stderr,
                 flush=True,
             )
+            return
+
+        if ply_preview is not None:
+            fig = plt.figure(figsize=(9, 7))
+            _plot_ply_quick_view(fig, outfile, *ply_preview)
+            _show_quick_view_window(plt, fig, outfile, block=True)
             return
 
         ds = ogr.Open(outfile)
@@ -3155,12 +3187,7 @@ def _show_quick_view(outfile):
             ax.set_xlabel("Longitude (degrees)")
             ax.set_ylabel("Latitude (degrees)")
         ax.set_title(os.path.basename(outfile))
-        try:
-            fig.canvas.manager.set_window_title(f"mkgraticule Quick View - {os.path.basename(outfile)}")
-        except Exception:
-            pass
-        _emit("Quick View window opened (close the window to finish).", flush=True)
-        plt.show()
+        _show_quick_view_window(plt, fig, outfile)
     except Exception as exc:
         _emit(f"WARNING: Quick View failed: {exc}", file=sys.stderr, flush=True)
 
@@ -3367,7 +3394,7 @@ def _generate(args):
     # Stage on the destination filesystem; a failed generation never truncates the old file.
     with tempfile.TemporaryDirectory(prefix=".mkgraticule-", dir=outdir) as staging:
         staged = os.path.join(staging, os.path.basename(outfile))
-        _run(args, staged)
+        ply_preview = _run(args, staged)
         counts = None
         if fmt_key != "ply":
             counts, crs_wkt = _inspect_output(staged, args)
@@ -3396,8 +3423,8 @@ def _generate(args):
             _emit(f"Saved longitude lines: {counts['lon']}")
         _emit(f"Saved line features: {counts['lines']} (empty: {counts['empty']})")
         _emit(f"Saved point features: {counts['points']}")
-    if args.qview and fmt_key != "ply":
-        _show_quick_view(outfile)
+    if args.qview:
+        _show_quick_view(outfile, ply_preview)
 
 
 def _run(args, outfile):
@@ -3417,10 +3444,7 @@ def _run(args, outfile):
         if args.dry_run:
             _print_dry_run(args, outfile, fmt_key)
             return
-        if args.qview:
-            _emit("WARNING: -q/--qview is not supported with PLY output; ignored.", file=sys.stderr, flush=True)
-        _write_fitted_latlon_ply(args, outfile)
-        return
+        return _write_fitted_latlon_ply(args, outfile)
 
     drv_out = ogr.GetDriverByName(ogr_driver_name)
     if drv_out is None:
