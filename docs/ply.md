@@ -25,7 +25,7 @@ Examples below use the short PLY aliases. Use `--offset-distance` / `-odist` for
 Install an Embree binding for the fast ray path; as of May 2026, `pip install embreex` is recommended for current Python versions. Without Embree, the Python CLI uses the default `trimesh`/`rtree` ray intersector only for small jobs; larger jobs fail fast before ray casting because the fallback can allocate very large candidate arrays on irregular shape models. Pass `--ray-slow` / `-rslow` only if you intentionally want to force that fallback.
 
 !!! note
-    `-u meters` and `-q/--qview` are not available for PLY output.
+    `-u meters` is not available for PLY output. Use [`-q/--qview`](quick-view.md) to preview the centerlines in 3D after saving.
 
 === "Python / GDAL (conda)"
 

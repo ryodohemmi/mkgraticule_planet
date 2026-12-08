@@ -98,7 +98,7 @@ The previous long option names (`--mesh`, `--origin`, `--far-scale`, `--batch-si
 | `-u meters` with a geographic CRS, or a projected CRS not in metres | Error |
 | `-u meters` without `-e` | Error |
 | `-u meters` with PLY output | Error |
-| `-q` with PLY output | Warning, `-q` ignored |
+| `-q` with PLY output | Preview the graticule centerlines in 3D after saving (requires matplotlib for Python or `rgl` for R). |
 | `-r` below the floor / output above 100 MB | Confirmation (see [Output size check](#output-size-check)) |
 | `-nde`, `-skipf`, `-p` with `-u meters` | Ignored (notice printed) |
 

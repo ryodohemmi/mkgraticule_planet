@@ -1,5 +1,6 @@
 """Core API, kernel and geometry regression tests without reference dependencies."""
 from contextlib import closing, redirect_stdout
+from importlib.util import find_spec
 import io
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ from unittest.mock import patch
 import numpy as np
 from osgeo import gdal, ogr, osr
 from mkgraticule_planet import get_body_radii, list_bodies, mkgraticule
+from mkgraticule_planet._cli import _plot_ply_quick_view
 from mkgraticule_planet._kernels import DateToken, TextKernelStore
 from mkgraticule_planet._shape import ellipsoid_points
 
@@ -83,6 +85,55 @@ class V2Tests(unittest.TestCase):
                 self.assertGreater(result.face_count if radius else result.edge_count, 0)
                 self.assertEqual(result.metadata["original_radii_km"], (3, 2, 1))
                 self.assertEqual(result.metadata["radii_definitions"][-1]["order"], 2)
+
+    def test_analytic_ply_quick_view_uses_saved_centerlines(self):
+        output = self.directory / "grid.ply"
+        options = dict(kernel=self.kernel, body=401, grid=(90, 45), res=(30, 20),
+                       extent=(-180, 80, 180, -80))
+        mkgraticule(output, **options)
+        header, data = output.read_text().split("end_header\n", 1)
+        count = int(next(line.split()[2] for line in header.splitlines() if line.startswith("element vertex ")))
+        rows = [line.split() for line in data.splitlines()]
+        vertices = np.array([row[:3] for row in rows[:count]], dtype=float)
+        edges = np.array([row[:2] for row in rows[count:]], dtype=int)
+
+        for radius, element in ((0, "edge"), (0.02, "face")):
+            with self.subTest(tube_radius=radius):
+                output.write_bytes(b"original")
+
+                def check_preview(path, preview):
+                    self.assertEqual(Path(path), output)
+                    self.assertIn(f"element {element} ", output.read_text())
+                    points, polylines = preview
+                    segments = [(a, b) for line in polylines for a, b in zip(line, line[1:])]
+                    np.testing.assert_allclose(points[segments], vertices[edges], atol=5.1e-10)
+
+                with patch("mkgraticule_planet._cli._show_quick_view", side_effect=check_preview) as view:
+                    mkgraticule(output, **options, tube_radius=radius, qview=True)
+                view.assert_called_once()
+
+        with patch("mkgraticule_planet._cli._show_quick_view") as view, \
+             patch("mkgraticule_planet._cli.os.replace", side_effect=PermissionError("locked")):
+            with self.assertRaisesRegex(RuntimeError, "Cannot replace"):
+                mkgraticule(output, **options, qview=True)
+        view.assert_not_called()
+
+    @unittest.skipUnless(find_spec("matplotlib"), "Matplotlib is not installed")
+    def test_ply_quick_view_renders_uneven_centerlines(self):
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+
+        points = np.array([[0, 0, 0], [1, 2, 0], [2, 2, 0], [np.nan] * 3, [3, 0, 0], [4, 2, 0]])
+        fig = Figure()
+        _plot_ply_quick_view(fig, "grid.ply", points, [[0, 1, 2], [4, 5]])
+        FigureCanvasAgg(fig).draw()
+        ax = fig.axes[0]
+        segments = ax.collections[0].get_segments()
+        self.assertEqual([len(line) for line in segments], [3, 2])
+        self.assertTrue(all(np.isfinite(line).all() for line in segments))
+        limits = ax.get_xlim3d(), ax.get_ylim3d(), ax.get_zlim3d()
+        scales = ax.get_box_aspect() / [high - low for low, high in limits]
+        np.testing.assert_allclose(scales, scales[0])
 
     def test_kernel_crs_units_and_conventions(self):
         for ext, method, equator, pole in (("gpkg", "biaxial", 2500, 1000),

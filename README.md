@@ -481,7 +481,7 @@ mkgraticule -q -g 10 10 -srs IAU_2015:30100 moon_graticule.gpkg
 
 - Python: requires [matplotlib](https://matplotlib.org/) (`conda install -c conda-forge matplotlib`), which is an optional dependency. If matplotlib or an interactive display is unavailable, a warning is printed and the output file is still written.
 - R: uses base graphics (a window on Windows, macOS and X11).
-- Not available for PLY output (ignored with a warning).
+- For PLY, rotate and zoom the graticule centerlines after saving an edge or tube file. R uses the optional `rgl` package for this 3D view. See the [Quick View guide](docs/quick-view.md) for examples and setup.
 
 ## Projected CRS considerations
 

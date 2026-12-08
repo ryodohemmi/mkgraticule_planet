@@ -522,11 +522,30 @@ class PLYTests:
         mesh.write_text("not a mesh")
         output = self.work / "grid.ply"
         output.write_bytes(b"original")
-        log = self.run_cli("--dry-run", "-mesh", mesh, output)
-        self.assertIn("ray casting are not performed", log)
-        self.assertEqual(output.read_bytes(), b"original")
-        self.run_cli("-mesh", mesh, output, success=False)
-        self.assertEqual(output.read_bytes(), b"original")
+        with patch.dict(os.environ, {"MPLBACKEND": "Agg", "RGL_USE_NULL": "true"}):
+            log = self.run_cli("--dry-run", "-q", "-mesh", mesh, output)
+            self.assertIn("ray casting are not performed", log)
+            self.assertNotIn("Quick View", log)
+            self.assertEqual(output.read_bytes(), b"original")
+            log = self.run_cli("-q", "-mesh", mesh, output, success=False)
+            self.assertNotIn("Quick View", log)
+            self.assertEqual(output.read_bytes(), b"original")
+
+    def test_ply_quick_view_headless_preserves_edges_and_tubes(self):
+        mesh = self.make_mesh()
+        output = self.work / "grid.ply"
+        with patch.dict(os.environ, {"MPLBACKEND": "Agg", "RGL_USE_NULL": "true"}):
+            for flags in ((), ("-trad", "0.01")):
+                with self.subTest(flags=flags):
+                    options = ("-mesh", mesh, "-g", 90, 45, "-r", 30, 20,
+                               "-e", -180, 80, 180, -80, *flags)
+                    self.run_cli(*options, output)
+                    expected = output.read_bytes()
+                    log = self.run_cli("-q", *options, output)
+                    self.assertRegex(log, r"WARNING: (?:-q/--qview (?:requires matplotlib|needs an interactive matplotlib backend)"
+                                          r"|Quick View failed: PLY Quick View)")
+                    self.assertNotIn("Quick View window opened", log)
+                    self.assertEqual(output.read_bytes(), expected)
 
     def test_ply_surface_offsets_and_batches(self):
         mesh = self.make_mesh()
@@ -616,6 +635,13 @@ class PythonPLY(PLYTests, unittest.TestCase):
 @unittest.skipUnless(R_COMMAND, "Rscript not found")
 class RPLY(PLYTests, unittest.TestCase):
     command = (R_COMMAND or []) + [str(ROOT / "standalone/mkgraticule_planet.R")]
+
+    def test_ply_quick_view_renders_centerlines_in_rgl(self):
+        result = subprocess.run(R_COMMAND + [str(ROOT / "tests/test_ply_quick_view.R")], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        if result.returncode == 77:
+            self.skipTest("rgl is not installed")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @classmethod
     def setUpClass(cls):
