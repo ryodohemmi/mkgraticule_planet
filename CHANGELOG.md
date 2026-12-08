@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - Preview PLY graticule centerlines in an interactive 3D Quick View after saving, for both edge and tube output in Python and R.
+- Bundle the Rust ray backend in the platform-specific Conda package.
 
 ## [2.0.1] - 2026-12-07
 

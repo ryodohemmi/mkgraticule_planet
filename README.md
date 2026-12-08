@@ -29,7 +29,6 @@ These examples require v2.0 or later.
 ~~~sh
 mkgraticule phobos.ply -kgen --body PHOBOS
 mkgraticule phobos.gpkg -kgen --body PHOBOS --ellipsoid biaxial --projection "+proj=eqc +lon_0=180"
-mkgraticule shape-grid.ply -mesh phobos.obj --ray-engine rust
 ~~~
 
 ~~~python
@@ -40,10 +39,22 @@ result = mkgraticule("phobos.ply", kernel_generic=True, body=401, grid=(10, 10))
 
 Kernel generation works offline with the bundled NAIF PCK or local `-k` files.
 Standalone Python supports the kernel and mesh CLI. Standalone R supports
-CRS and mesh generation using its own R stack. Rust is an experimental
-opt-in backend for mesh jobs. See the [Python API](docs/python-api.md),
+CRS and mesh generation using its own R stack. See the [Python API](docs/python-api.md),
 [kernel guide](docs/kernels.md), [validation](docs/v2-validation.md) and
 [third-party notices](THIRD_PARTY_NOTICES.md).
+
+For the published v2.0.1 Conda package on Linux x86-64 (including WSL), install
+the separate Rust release package into the active Conda environment. It provides
+`mkgraticule-ray`, the executable that `mkgraticule` uses with `--ray-engine rust`.
+
+~~~sh
+conda install "https://github.com/ryodohemmi/mkgraticule_planet/releases/download/v2.0.1/mkgraticule-planet-rust-2.0.1-h9bf148f_0.conda"
+mkgraticule-ray --version
+mkgraticule shape-grid.ply -mesh phobos.obj --ray-engine rust
+~~~
+
+See [Rust engine installation](docs/installation.md#experimental-rust-engine-v20)
+for bundled Conda builds and source builds.
 
 ## Table of Contents
 

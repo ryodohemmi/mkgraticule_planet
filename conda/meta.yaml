@@ -8,20 +8,31 @@ source:
   path: ..
 
 build:
-  noarch: python
   number: 0
-  script: {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
-  entry_points:
-    - mkgraticule = mkgraticule_planet.cli:main
-    - mkgraticule_planet = mkgraticule_planet.cli:main
+  skip: true  # [py<311]
+  script:
+    - {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
+    - if errorlevel 1 exit /b 1  # [win]
+    - cargo install --offline --locked --no-track --path rust --root "$PREFIX/libexec/mkgraticule-planet"  # [unix]
+    - cargo install --offline --locked --no-track --path rust --root "%PREFIX%\libexec\mkgraticule-planet"  # [win]
+    - if errorlevel 1 exit /b 1  # [win]
+  entry_points:  # [win]
+    - mkgraticule = mkgraticule_planet.cli:main  # [win]
+    - mkgraticule_planet = mkgraticule_planet.cli:main  # [win]
 
 requirements:
+  build:
+    - {{ compiler('rust') }}
+    - {{ compiler('c') }}
+    - {{ stdlib('c') }}
+    - python  # [build_platform != target_platform]
+    - cross-python_{{ target_platform }}  # [build_platform != target_platform]
   host:
-    - python >=3.11
+    - python
     - pip
     - setuptools >=77.0.3
   run:
-    - python >=3.11
+    - python
     - numpy
     - gdal
     - trimesh
@@ -33,6 +44,10 @@ test:
   commands:
     - mkgraticule -kgen --body PHOBOS --kernel-info
     - mkgraticule phobos.ply -kgen --body PHOBOS -g 30 30 -r 5 5
+    - '"$PREFIX/libexec/mkgraticule-planet/bin/mkgraticule-ray" --version'  # [unix]
+    - '"%PREFIX%\libexec\mkgraticule-planet\bin\mkgraticule-ray.exe" --version || exit /b 1'  # [win]
+    - python -c "import trimesh; trimesh.creation.icosphere(subdivisions=1).export('rust-smoke.obj')"
+    - mkgraticule rust-smoke.ply -mesh rust-smoke.obj --ray-engine rust -g 90 45 -r 30 20
     - python -c "from mkgraticule_planet import mkgraticule, get_body_radii; assert get_body_radii(401, kernel_generic=True) == (13, 11.4, 9.1)"
     - mkgraticule --version
     - mkgraticule --help

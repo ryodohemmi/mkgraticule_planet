@@ -3,15 +3,26 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 
 import numpy as np
 
 
 def rust_points(mesh, directions, origin, far, offset, batch):
-    binary = shutil.which("mkgraticule-ray")
+    name = "mkgraticule-ray.exe" if sys.platform == "win32" else "mkgraticule-ray"
+    bundled = Path(sys.prefix) / "libexec" / "mkgraticule-planet" / "bin" / name
+    binary = bundled if bundled.is_file() else shutil.which("mkgraticule-ray")
     if not binary:
-        raise RuntimeError("--ray-engine rust requires mkgraticule-ray on PATH")
+        raise RuntimeError(
+            "--ray-engine rust requires the optional Rust backend. "
+            "Its executable (mkgraticule-ray) was not found on PATH.\n"
+            "For a Conda build with the Rust backend included, see the installation guide at "
+            "https://mkgraticule-planet.readthedocs.io/en/latest/installation/#experimental-rust-engine-v20\n"
+            "For a source build, run 'cargo install --locked --offline --path rust' "
+            "from the source checkout and add Cargo's binary directory to PATH.\n"
+            "You can also retry with --ray-engine auto."
+        )
     try:
         version = subprocess.check_output([binary, "--version"], text=True, stderr=subprocess.PIPE).split()
     except subprocess.CalledProcessError as exc:
