@@ -22,6 +22,22 @@ See [Installation](#installation) for environment setup and standalone usage.
 
 Full documentation: https://mkgraticule-planet.readthedocs.io/
 
+## New in v2.1
+
+`-q` / `--qview` opens a 3D view of the graticule centerlines after saving a
+PLY file in Python or R. The v2.1.0 Conda package also includes the
+experimental Rust engine. Once the v2.1.0 build is available on conda-forge,
+run the following commands to install the package and use both features.
+
+~~~sh
+conda install -c conda-forge mkgraticule-planet=2.1.0
+mkgraticule -q shape-grid.ply -mesh phobos.obj --ray-engine rust
+~~~
+
+See the [Quick View guide](docs/quick-view.md) for the optional plotting setup
+and [Rust engine installation](docs/installation.md#experimental-rust-engine-v20)
+for other installation methods.
+
 ## New in v2.0
 
 These examples require v2.0 or later.
@@ -42,19 +58,6 @@ Standalone Python supports the kernel and mesh CLI. Standalone R supports
 CRS and mesh generation using its own R stack. See the [Python API](docs/python-api.md),
 [kernel guide](docs/kernels.md), [validation](docs/v2-validation.md) and
 [third-party notices](THIRD_PARTY_NOTICES.md).
-
-For the published v2.0.1 Conda package on Linux x86-64 (including WSL), install
-the separate Rust release package into the active Conda environment. It provides
-`mkgraticule-ray`, the executable that `mkgraticule` uses with `--ray-engine rust`.
-
-~~~sh
-conda install "https://github.com/ryodohemmi/mkgraticule_planet/releases/download/v2.0.1/mkgraticule-planet-rust-2.0.1-h9bf148f_0.conda"
-mkgraticule-ray --version
-mkgraticule shape-grid.ply -mesh phobos.obj --ray-engine rust
-~~~
-
-See [Rust engine installation](docs/installation.md#experimental-rust-engine-v20)
-for bundled Conda builds and source builds.
 
 ## Table of Contents
 

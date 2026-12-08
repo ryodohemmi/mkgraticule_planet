@@ -4,10 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-09
+
 ### Added
 
-- Preview PLY graticule centerlines in an interactive 3D Quick View after saving, for both edge and tube output in Python and R.
-- Bundle the Rust ray backend in the platform-specific Conda package.
+- Use `-q` / `--qview` to rotate and zoom the graticule centerlines after saving an edge or tube PLY file. Python and R both support this view, and Python also supports kernel-derived ellipsoid PLY. Python uses optional Matplotlib, and R uses optional `rgl` for 3D. If the viewer is unavailable, the command warns and keeps the saved PLY. [Quick View guide](docs/quick-view.md)
+
+### Changed
+
+- The v2.1.0 `mkgraticule-planet` Conda package bundles the experimental Rust ray engine. Use `--ray-engine rust` for mesh-based PLY generation after installing the package. The project's GitHub Actions workflows build the Conda package and test Rust PLY generation natively on Linux and Windows x86-64, macOS Apple Silicon, and macOS Intel. [Rust engine installation](docs/installation.md#experimental-rust-engine-v20)
 
 ## [2.0.1] - 2026-12-07
 

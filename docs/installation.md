@@ -119,8 +119,21 @@ not loaded during `--dry-run`. See [3D PLY](ply.md) for examples.
 
 ## Experimental Rust engine (v2.0)
 
-Conda builds from this repository bundle the Rust backend. Use
-`--ray-engine rust` when generating a PLY graticule from a shape mesh.
+The v2.1.0 Conda build includes the Rust backend. The planned conda-forge builds
+target Linux x86-64 (`linux-64`, including x86-64 WSL), Windows x86-64
+(`win-64`), macOS Intel (`osx-64`), and macOS Apple Silicon (`osx-arm64`). On
+these platforms, use the following commands once the build is available.
+
+```sh
+conda install -c conda-forge mkgraticule-planet=2.1.0
+mkgraticule shape-grid.ply -mesh phobos.obj --ray-engine rust
+```
+
+On other Conda platforms such as `linux-aarch64`, an unpinned install can
+still select v2.0.1. Use the [source build](#source-builds) instructions to
+enable Rust in v2.1.0 on those platforms.
+
+### v2.0.1 on Linux x86-64
 
 For the published v2.0.1 Conda package, install the separate Rust release
 package into the same environment on Linux x86-64 (including WSL). It provides
@@ -130,6 +143,8 @@ package into the same environment on Linux x86-64 (including WSL). It provides
 conda install "https://github.com/ryodohemmi/mkgraticule_planet/releases/download/v2.0.1/mkgraticule-planet-rust-2.0.1-h9bf148f_0.conda"
 mkgraticule-ray --version
 ```
+
+### Source builds
 
 For a source build, run this command from the repository root with Cargo available.
 
