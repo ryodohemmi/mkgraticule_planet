@@ -96,7 +96,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
+        # Match the VS 2022 toolchain selected by conda-forge's Windows pins.
+        os: [ubuntu-latest, windows-2022, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -109,5 +110,6 @@ jobs:
           create-args: python=3.12 conda-build conda-forge-pinning
       - name: Build and test the bundled Conda package
         run: |
-          conda-build conda -m "$CONDA_PREFIX/conda_build_config.yaml" --python '3.12.* *_cpython' \
+          conda-build conda --croot "$RUNNER_TEMP/cb" \
+            -m "$CONDA_PREFIX/conda_build_config.yaml" --python '3.12.* *_cpython' \
             --no-anaconda-upload --override-channels -c conda-forge
