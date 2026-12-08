@@ -104,7 +104,23 @@ CSPICE comparison, Rust unit tests, end-to-end reference tests and package
 installation. The original workflow retains the Python/R integration matrix.
 See [validation](v2-validation.md) for reproduction.
 
-Use `conda build conda` for the local noarch recipe and
-`conda build rust/recipe` for the optional binary. For the feedstock,
-substitute the authorized release archive URL and its SHA-256 for the local
-source path.
+Build and test the platform-specific Conda package with its bundled Rust backend
+using the conda-forge build settings.
+
+```sh
+conda install -c conda-forge conda-build conda-forge-pinning
+conda-build conda -m "$CONDA_PREFIX/conda_build_config.yaml" --no-anaconda-upload -c conda-forge
+```
+
+The Conda package CI jobs build and test it on Linux,
+Windows, Apple Silicon and Intel macOS. The package tests run the bundled
+executable by its installed path and generate a Rust-backed PLY.
+Use `conda build rust/recipe` to build the standalone backend for existing
+installations.
+
+When updating the conda-forge feedstock for a release, use the platform-specific
+recipe and replace the local source path with the release archive URL and its
+SHA-256. Configure the intended target platforms and rerender the feedstock.
+If the feedstock cross-compiles Apple Silicon builds, configure its build
+platform mapping and use the native Apple Silicon CI job to exercise the
+installed package. [Conda-forge cross-compilation guide](https://conda-forge.org/docs/how-to/advanced/cross-compilation/).

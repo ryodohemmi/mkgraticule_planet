@@ -119,8 +119,24 @@ not loaded during `--dry-run`. See [3D PLY](ply.md) for examples.
 
 ## Experimental Rust engine (v2.0)
 
-Build the separate CLI binary with `cargo install --locked --offline --path rust`
-and add its directory to PATH. Select it with `--ray-engine rust`. The
-candidate Conda recipe is under `rust/recipe`. The standard Python package
-ships the generic PCK and the native reader. See [validation](v2-validation.md)
-for the build and test environments.
+Conda builds from this repository bundle the Rust backend. Use
+`--ray-engine rust` when generating a PLY graticule from a shape mesh.
+
+For the published v2.0.1 Conda package, install the separate Rust release
+package into the same environment on Linux x86-64 (including WSL). It provides
+`mkgraticule-ray`, the executable used by the Rust backend.
+
+```sh
+conda install "https://github.com/ryodohemmi/mkgraticule_planet/releases/download/v2.0.1/mkgraticule-planet-rust-2.0.1-h9bf148f_0.conda"
+mkgraticule-ray --version
+```
+
+For a source build, run this command from the repository root with Cargo available.
+
+```sh
+cargo install --locked --offline --path rust
+```
+
+Add Cargo's binary directory to `PATH` if needed and run `mkgraticule-ray --version`.
+Use `--ray-engine rust` to select the backend for mesh PLY output. See
+[validation](v2-validation.md) for the build and test environments.

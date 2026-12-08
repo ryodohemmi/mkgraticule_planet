@@ -82,7 +82,7 @@ jobs:
       - uses: mamba-org/setup-micromamba@v3
         with:
           environment-name: packaging
-          create-args: python=3.12 pip setuptools>=77.0.3 python-build numpy gdal trimesh rtree conda-build
+          create-args: python=3.12 pip setuptools>=77.0.3 python-build numpy gdal trimesh rtree
       - run: python -m build --no-isolation
       - name: Install and exercise both Python archives
         run: |
@@ -90,5 +90,24 @@ jobs:
             python -m pip install --force-reinstall --no-deps --no-build-isolation "$artifact"
             python scripts/check_install.py
           done
-      - run: conda build conda --override-channels -c conda-forge
-      - run: conda build rust/recipe --override-channels -c conda-forge
+
+  conda-package:
+    name: Conda package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-name: conda-packaging
+          create-args: python=3.12 conda-build conda-forge-pinning
+      - name: Build and test the bundled Conda package
+        run: |
+          conda-build conda -m "$CONDA_PREFIX/conda_build_config.yaml" --python '3.12.* *_cpython' \
+            --no-anaconda-upload --override-channels -c conda-forge
