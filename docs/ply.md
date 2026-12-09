@@ -22,7 +22,7 @@ The existing grid options are reused:
 
 Examples below use the short PLY aliases. Use `--offset-distance` / `-odist` for an absolute outward offset, or `--offset-fraction` / `-ofrac` for an offset relative to the mesh radius; these two offset options are mutually exclusive.
 
-Install an Embree binding for the fast ray path; as of May 2026, `pip install embreex` is recommended for current Python versions. Without Embree, the Python CLI uses the default `trimesh`/`rtree` ray intersector only for small jobs; larger jobs fail fast before ray casting because the fallback can allocate very large candidate arrays on irregular shape models. Pass `--ray-slow` / `-rslow` only if you intentionally want to force that fallback.
+For mesh PLY, Python defaults to `--ray-engine auto`, which tries Embree, then the Rust engine bundled with the Conda package, then `trimesh`/`rtree`. An independently installed Rust executable can be selected with `--ray-engine rust`. Large `trimesh` jobs stop before ray casting because the engine can allocate very large candidate arrays on irregular shape models. Pass `--ray-slow` / `-rslow` to allow that engine on large jobs.
 
 !!! note
     `-u meters` is not available for PLY output. Use [`-q/--qview`](quick-view.md) to preview the centerlines in 3D after saving.

@@ -25,7 +25,7 @@ conda activate myenv
 !!! note
     GDAL does not provide pre-built wheels on PyPI, so `pip install` cannot resolve the GDAL dependency reliably. Installing via conda is recommended.
 
-For Python PLY output, `pip install embreex` in the same conda environment is recommended; the conda package includes the `trimesh`/`rtree` fallback but not Embree acceleration.
+The Conda package includes the Rust and `trimesh`/`rtree` engines for Python mesh PLY. Install `embreex` with pip in the same environment to make Embree available to `--ray-engine auto`.
 
 Starting with v2.1.1, the Conda package includes Matplotlib for [Quick View](quick-view.md) (`-q/--qview`). The viewer requires an interactive display.
 
@@ -77,7 +77,7 @@ conda env create -f docs/setup/phobos-latlon-grid.yml
 conda activate phobos-latlon-grid
 ```
 
-Embree acceleration is strongly recommended for shape-model PLY output. The `trimesh`/`rtree` fallback is useful for small jobs, but can require very large temporary arrays on irregular meshes. As of May 2026, `pip install embreex` is the recommended Embree path for current Python versions.
+For shape-model PLY, the default engine order is Embree, bundled Rust, then `trimesh`/`rtree`. Install `embreex` with pip for Embree acceleration, or select an installed Rust engine explicitly with `--ray-engine rust`.
 
 ```sh
 pip install embreex

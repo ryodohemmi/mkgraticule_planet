@@ -1,5 +1,6 @@
 """Core API, kernel and geometry regression tests without reference dependencies."""
 from contextlib import closing, redirect_stdout
+from hashlib import sha256
 from importlib.util import find_spec
 import io
 import json
@@ -14,6 +15,7 @@ from unittest.mock import patch
 import numpy as np
 from osgeo import gdal, ogr, osr
 from mkgraticule_planet import get_body_radii, list_bodies, mkgraticule
+from mkgraticule_planet import _cli
 from mkgraticule_planet._cli import _plot_ply_quick_view
 from mkgraticule_planet._kernels import DateToken, TextKernelStore
 from mkgraticule_planet._shape import ellipsoid_points
@@ -29,6 +31,43 @@ class V2Tests(unittest.TestCase):
                                 b"NAIF_BODY_NAME += 'Demo Body'\r\nNAIF_BODY_CODE += 401\r\n"
                                 b"BODY401_RADII = ( 3d0, 2, 1 )\r\n"
                                 b"X = (10 @1972-JAN-1)\r\nx = 'Can''t //'\r\n")
+
+    def test_ply_ascii_matches_previous_writer(self):
+        # Near-pole wrapped line, then a line with leading and internal misses.
+        points = np.array([
+            [0.001, 0., 1048576.],
+            [0., 0.001, 1048576.125],
+            [-0.001, 0., 1048576.],
+            [0., -0.001, 1048575.875],
+            [4194304., 1., 2.],
+            [4194305., 2., 3.],
+            [4194306., 3., 4.],
+            [4194307., 4., 5.],
+            [4194308., 4., 5.],
+            [4194309., 4., 5.],
+        ])
+        mask = np.array([True, True, True, True, False, True, False, True, True, False])
+        ranges = [(0, 4), (4, 10)]
+        specs = [{"wrap": True}, {"wrap": False}]
+        vertices, edges, lines = _cli._build_ply_vertices_and_edges(points, mask, ranges, specs)
+        metadata = {"ray_engine": "rust", "ray_misses": 3}
+        self.assertEqual([list(line) for line in lines], [[0, 1, 2, 3, 0], [7, 8]])
+        color = (50, 20, 17)
+        edge_file = self.directory / "edges.ply"
+        _cli._write_ply_edges(edge_file, vertices, edges, color, metadata)
+        tube_file = self.directory / "tube.ply"
+        tube_vertices, faces = _cli._make_tube_mesh_from_polylines(points, lines, .125, segments=3)
+        _cli._write_ply_mesh(tube_file, tube_vertices, faces, color, metadata)
+
+        # Baseline ASCII from 17d52da, including metadata and the order of caps and faces.
+        for path, digest in (
+            (edge_file, "aa1eb8a1ef066595342f346a2e11d960cd3364c7ea340cdffbd403f695b706d3"),
+            (tube_file, "3ea2199682128876fb759053125d4fc2be5a0cdf6acdb527738b33342c209cd7"),
+        ):
+            with self.subTest(output=path.name):
+                content = path.read_text(encoding="utf-8")
+                self.assertIn('comment mkgraticule ray_engine="rust"\n', content)
+                self.assertEqual(sha256(content.encode("utf-8")).hexdigest(), digest)
 
     def test_pool_is_atomic_and_case_sensitive(self):
         store = TextKernelStore()

@@ -30,7 +30,7 @@ python mkgraticule_planet.py -u meters -g 100000 100000 -e -500000 500000 500000
 #
 # This software is provided "as is", without warranty of any kind.
 
-__version__ = "2.1.1"
+__version__ = "2.2.0"
 
 """Public, non-interactive planetary graticule generation."""
 from dataclasses import dataclass, field
@@ -1081,9 +1081,33 @@ import tempfile
 import numpy as np
 
 
-def rust_points(mesh, directions, origin, far, offset, batch):
+_RUST_PROBE_TIMEOUT = 30
+
+
+def bundled_rust_binary():
     name = "mkgraticule-ray.exe" if sys.platform == "win32" else "mkgraticule-ray"
-    bundled = Path(sys.prefix) / "libexec" / "mkgraticule-planet" / "bin" / name
+    return Path(sys.prefix) / "libexec" / "mkgraticule-planet" / "bin" / name
+
+
+def probe_rust_backend(binary):
+    try:
+        version = subprocess.check_output(
+            [binary, "--version"], text=True, errors="replace", stderr=subprocess.PIPE, timeout=_RUST_PROBE_TIMEOUT
+        ).split()
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Rust backend at {binary} did not respond to --version within {exc.timeout:g} seconds") from exc
+    except OSError as exc:
+        raise RuntimeError(f"Unable to run Rust backend at {binary}: {exc}") from exc
+    except subprocess.CalledProcessError as exc:
+        reason = exc.stderr.strip() or f"exit status {exc.returncode}"
+        raise RuntimeError(f"Unable to query Rust backend at {binary}: {reason}") from exc
+    if len(version) != 3 or version[0] != "mkgraticule-ray" or version[2] != "MKGRAY01":
+        raise RuntimeError(f"Incompatible mkgraticule-ray protocol at {binary} (expected MKGRAY01)")
+    return binary, version[1]
+
+
+def _find_rust_backend():
+    bundled = bundled_rust_binary()
     binary = bundled if bundled.is_file() else shutil.which("mkgraticule-ray")
     if not binary:
         raise RuntimeError(
@@ -1095,12 +1119,11 @@ def rust_points(mesh, directions, origin, far, offset, batch):
             "from the source checkout and add Cargo's binary directory to PATH.\n"
             "You can also retry with --ray-engine auto."
         )
-    try:
-        version = subprocess.check_output([binary, "--version"], text=True, stderr=subprocess.PIPE).split()
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError("Unable to query the mkgraticule-ray version") from exc
-    if len(version) != 3 or version[0] != "mkgraticule-ray" or version[2] != "MKGRAY01":
-        raise RuntimeError("Incompatible mkgraticule-ray protocol")
+    return probe_rust_backend(binary)
+
+
+def rust_points(mesh, directions, origin, far, offset, batch, *, backend=None):
+    binary, version = _find_rust_backend() if backend is None else backend
     with tempfile.TemporaryDirectory(prefix="mkgraticule-rays-") as temp:
         request, response = (Path(temp) / name for name in ("input", "hits"))
         with request.open("wb") as stream:
@@ -1111,9 +1134,14 @@ def rust_points(mesh, directions, origin, far, offset, batch):
                 d = directions[first:first + batch]
                 np.column_stack((origin + far * d, -d)).astype("<f8", copy=False).tofile(stream)
         try:
-            subprocess.run([binary, request, response], check=True, capture_output=True, text=True)
+            subprocess.run(
+                [binary, request, response], check=True, capture_output=True, encoding="utf-8", errors="replace"
+            )
+        except OSError as exc:
+            raise RuntimeError(f"Unable to run Rust backend at {binary}: {exc}") from exc
         except subprocess.CalledProcessError as exc:
-            raise RuntimeError(f"mkgraticule-ray failed: {exc.stderr.strip()}") from exc
+            reason = exc.stderr.strip() or f"exit status {exc.returncode}"
+            raise RuntimeError(f"Rust backend at {binary} failed: {reason}") from exc
         with response.open("rb") as stream:
             header = stream.read(16)
             if len(header) != 16:
@@ -1140,7 +1168,7 @@ def rust_points(mesh, directions, origin, far, offset, batch):
                                         origin + far * d, unitize(-d))
         points[indices[valid]] = locations + offset * d[valid]
         hit[indices[~valid]] = False
-    return points, hit, {"backend_version": version[1], "rust_threads": threads}
+    return points, hit, {"backend_version": version, "rust_threads": threads}
 
 
 try:
@@ -1271,18 +1299,29 @@ def get_args(argv=None):
              "  .gpkg -> gpkg, .sqlite -> spatialite, .ply -> ply.\n"
              "Defaults to gpkg if extension is ambiguous.",
     )
-    parser.add_argument("-k", "--kernel", type=str, action="append", help="Local text kernel (repeatable).")
-    parser.add_argument("-kgen", "--kernel-generic", action="store_true", help="Load the bundled generic PCK first.")
-    parser.add_argument("-b", "--body", type=str, help="NAIF body name or integer ID.")
-    inspect = parser.add_mutually_exclusive_group()
+    kernel_group = parser.add_argument_group("SPICE text kernel options")
+    kernel_group.add_argument("-k", "--kernel", type=str, action="append", help="Local text kernel (repeatable).")
+    kernel_group.add_argument("-kgen", "--kernel-generic", action="store_true", help="Load the bundled generic PCK first.")
+    kernel_group.add_argument("-b", "--body", type=str, help="NAIF body name or integer ID.")
+    inspect = kernel_group.add_mutually_exclusive_group()
     inspect.add_argument("--list-bodies", action="store_true", help="List bodies with valid radii and exit.")
     inspect.add_argument("--kernel-info", action="store_true", help="Show sources and radii and exit.")
-    parser.add_argument("--ellipsoid", type=str, choices=["triaxial", "biaxial", "mean-radius", "volume-equivalent"])
-    parser.add_argument("--projection", type=str, help="PROJ conversion on the kernel ellipsoid.")
-    parser.add_argument("--coordinate-unit", type=str, choices=["km", "m"], help="Kernel PLY length unit (default km).")
-    parser.add_argument("--latitude-type", type=str, choices=["planetocentric", "planetographic"])
-    parser.add_argument("--ray-engine", type=str, choices=["auto", "embree", "trimesh", "rust"])
+    kernel_group.add_argument(
+        "--ellipsoid", type=str, choices=["triaxial", "biaxial", "mean-radius", "volume-equivalent"],
+        help="Shape derived from kernel radii. Unequal equatorial radii require an approximation for 2D.",
+    )
+    kernel_group.add_argument("--projection", type=str, help="PROJ conversion on the kernel ellipsoid.")
+    kernel_group.add_argument("--coordinate-unit", type=str, choices=["km", "m"], help="Kernel PLY length unit (default km).")
+    kernel_group.add_argument(
+        "--latitude-type", type=str, choices=["planetocentric", "planetographic"],
+        help="Latitude measured from the body centre (planetocentric) or the surface normal (planetographic).",
+    )
+
     ply_group = parser.add_argument_group("PLY fitted 3D graticule options")
+    ply_group.add_argument(
+        "--ray-engine", type=str, choices=["auto", "embree", "trimesh", "rust"],
+        help="[Mesh PLY only] Auto (default) tries Embree, bundled Rust, then trimesh/rtree.",
+    )
     ply_group.add_argument(
         "--input-mesh",
         "-mesh",
@@ -1375,7 +1414,7 @@ def get_args(argv=None):
         dest="allow_slow_raycast",
         action="store_true",
         default=False,
-        help="[PLY only] Allow the default trimesh/rtree ray intersector when Embree is unavailable.",
+        help="[PLY only] Allow large jobs to use the trimesh/rtree ray intersector.",
     )
     ply_group.add_argument(
         "--allow-slow-raycast",
@@ -1389,6 +1428,7 @@ def get_args(argv=None):
         "-prgb",
         dest="color",
         type=_parse_color,
+        metavar="R,G,B",
         default=(255, 255, 255),
         help="[PLY only] Color as R,G,B.",
     )
@@ -2214,29 +2254,43 @@ def _load_mesh(path):
 def _get_mesh_intersector(mesh, requested):
     if requested == "rust":
         return None, "rust"
-    if requested == "trimesh":
-        from trimesh.ray.ray_triangle import RayMeshIntersector
-        return RayMeshIntersector(mesh), "trimesh"
-    try:
-        from trimesh.ray.ray_pyembree import RayMeshIntersector
-        _emit("[INFO] Using Embree ray intersector: trimesh.ray.ray_pyembree")
-        return RayMeshIntersector(mesh), "embree"
-    except Exception as exc:
-        if requested == "embree":
-            raise RuntimeError("Requested Embree intersector is unavailable") from exc
-        _emit("[WARN] Embree intersector is not available.")
-        _emit(f"[WARN] Embree import failed: {exc}")
+    if requested != "trimesh":
         try:
-            import rtree  # noqa: F401
-        except ImportError as rtree_exc:
-            raise RuntimeError(
-                "Embree is unavailable and the default trimesh ray intersector requires 'rtree'. "
-                "For PLY shape-model jobs, install the Embree fast path with 'pip install embreex' "
-                "or, on Linux/WSL/macOS conda environments, 'conda install -c conda-forge pyembree'. "
-                "Use 'conda install -c conda-forge rtree' only for small fallback jobs."
-            ) from rtree_exc
-        _emit("[WARN] Falling back to trimesh default ray intersector. This can be slow and memory-heavy.")
-        return mesh.ray, "trimesh"
+            from trimesh.ray.ray_pyembree import RayMeshIntersector
+            _emit("[INFO] Using Embree ray intersector: trimesh.ray.ray_pyembree")
+            return RayMeshIntersector(mesh), "embree"
+        except Exception as exc:
+            if requested == "embree":
+                raise RuntimeError("Requested Embree intersector is unavailable") from exc
+            rust_error = None
+            bundled = bundled_rust_binary()
+            if bundled.is_file():
+                try:
+                    backend = probe_rust_backend(bundled)
+                except RuntimeError as rust_exc:
+                    rust_error = f"Bundled Rust intersector is unavailable: {rust_exc}"
+                else:
+                    _emit("[INFO] Embree is unavailable. Using the bundled Rust ray intersector.")
+                    return backend, "rust"
+            _emit("[WARN] Embree intersector is not available.")
+            _emit(f"[WARN] Embree initialization failed: {exc}")
+            if rust_error is not None:
+                _emit(f"[WARN] {rust_error}")
+            try:
+                import rtree  # noqa: F401
+            except ImportError as rtree_exc:
+                rust_message = rust_error or "If the Rust backend is installed, select it with '--ray-engine rust'."
+                raise RuntimeError(
+                    "Embree is unavailable and the default trimesh ray intersector requires 'rtree'. "
+                    "For PLY shape-model jobs, install the Embree fast path with 'pip install embreex' "
+                    "or, on Linux/WSL/macOS conda environments, 'conda install -c conda-forge pyembree'. "
+                    f"{rust_message.rstrip('.')}. "
+                    "Use 'conda install -c conda-forge rtree' only for small fallback jobs."
+                ) from rtree_exc
+            _emit("[WARN] Falling back to the trimesh/rtree ray intersector. This can be slow and memory-heavy.")
+
+    from trimesh.ray.ray_triangle import RayMeshIntersector
+    return RayMeshIntersector(mesh), "trimesh"
 
 
 def _estimate_radius_from_origin(mesh, origin):
@@ -2359,22 +2413,14 @@ def _build_ply_polyline_indices(hit_mask, ranges, line_specs):
     polylines = []
 
     for (start, end), spec in zip(ranges, line_specs):
-        indices = np.arange(start, end)
-        valid = hit_mask[indices]
-
-        current = []
-        for idx, ok in zip(indices, valid):
-            if ok:
-                current.append(int(idx))
-            else:
-                if len(current) >= 2:
-                    polylines.append(current)
-                current = []
-
-        if len(current) >= 2:
-            if spec["wrap"] and bool(np.all(valid)):
-                current = current + [current[0]]
-            polylines.append(current)
+        valid = hit_mask[start:end]
+        boundaries = np.flatnonzero(np.diff(valid, prepend=False, append=False))
+        for first, last in boundaries.reshape(-1, 2):
+            if last - first >= 2:
+                line = np.arange(start + first, start + last)
+                if spec["wrap"] and first == 0 and last == len(valid):
+                    line = np.append(line, start)
+                polylines.append(line)
 
     return polylines
 
@@ -2386,19 +2432,25 @@ def _build_ply_vertices_and_edges(points, hit_mask, ranges, line_specs):
     vertex_index = np.full(len(points), -1, dtype=np.int64)
     vertex_index[valid_global] = np.arange(len(valid_global), dtype=np.int64)
 
-    edges = []
     polylines_global = _build_ply_polyline_indices(hit_mask, ranges, line_specs)
-
+    edge_parts = []
     for line in polylines_global:
-        for a, b in zip(line[:-1], line[1:]):
-            edges.append((int(vertex_index[a]), int(vertex_index[b])))
-
+        indices = vertex_index[line]
+        edge_parts.append(np.column_stack((indices[:-1], indices[1:])))
+    edges = np.concatenate(edge_parts) if edge_parts else np.empty((0, 2), dtype=np.int64)
     return vertices, edges, polylines_global
 
 
 def _make_tube_mesh_from_polylines(points, polylines_global, radius, segments=8):
     tube_vertices = []
     tube_faces = []
+
+    start_index = 0
+    angles = np.linspace(0.0, 2.0 * np.pi, segments, endpoint=False)
+    cosines = np.cos(angles)[None, :, None]
+    sines = np.sin(angles)[None, :, None]
+    ring_indices = np.arange(segments, dtype=np.int64)
+    next_indices = np.roll(ring_indices, -1)
 
     def normalize(v):
         n = np.linalg.norm(v)
@@ -2440,12 +2492,9 @@ def _make_tube_mesh_from_polylines(points, polylines_global, radius, segments=8)
             ref = np.array([0.0, 1.0, 0.0])
 
         n0 = normalize(np.cross(t0, ref))
-        b0 = normalize(np.cross(t0, n0))
-
         normals = np.zeros_like(pts_work)
-        binormals = np.zeros_like(pts_work)
         normals[0] = n0
-        binormals[0] = b0
+        # Each transported normal depends on the preceding one.
 
         for i in range(1, n_pts):
             t = tangents[i]
@@ -2457,60 +2506,45 @@ def _make_tube_mesh_from_polylines(points, polylines_global, radius, segments=8)
                     ref = np.array([0.0, 1.0, 0.0])
                 nvec = np.cross(t, ref)
 
-            nvec = normalize(nvec)
-            bvec = normalize(np.cross(t, nvec))
+            normals[i] = normalize(nvec)
 
-            normals[i] = nvec
-            binormals[i] = bvec
+        binormals = np.cross(tangents, normals)
+        lengths = np.linalg.norm(binormals, axis=1, keepdims=True)
+        np.divide(binormals, lengths, out=binormals, where=lengths != 0)
+        rings = pts_work[:, None] + radius * (
+            cosines * normals[:, None] + sines * binormals[:, None]
+        )
+        tube_vertices.append(rings.reshape(-1, 3))
 
-        start_index = len(tube_vertices)
-        angles = np.linspace(0.0, 2.0 * np.pi, segments, endpoint=False)
+        pair_count = n_pts if closed else n_pts - 1
+        pairs = np.arange(pair_count, dtype=np.int64)
+        current = start_index + segments * pairs[:, None]
+        following = start_index + segments * ((pairs + 1) % n_pts)[:, None]
+        a, b = current + ring_indices, current + next_indices
+        c, d = following + next_indices, following + ring_indices
+        tube_faces.append(np.stack((a, b, c, a, c, d), axis=-1).reshape(-1, 3))
 
-        for i in range(n_pts):
-            center = pts_work[i]
-            nvec = normals[i]
-            bvec = binormals[i]
-
-            for a in angles:
-                p = center + radius * (np.cos(a) * nvec + np.sin(a) * bvec)
-                tube_vertices.append(p)
-
-        ring_count = n_pts
-        if closed:
-            segment_pairs = [(i, (i + 1) % ring_count) for i in range(ring_count)]
-        else:
-            segment_pairs = [(i, i + 1) for i in range(ring_count - 1)]
-
-        for i, j in segment_pairs:
-            for k in range(segments):
-                k2 = (k + 1) % segments
-
-                a = start_index + i * segments + k
-                b = start_index + i * segments + k2
-                c = start_index + j * segments + k2
-                d = start_index + j * segments + k
-
-                tube_faces.append((a, b, c))
-                tube_faces.append((a, c, d))
-
+        end_index = start_index + n_pts * segments
         if not closed:
-            c0 = len(tube_vertices)
-            tube_vertices.append(pts_work[0])
-            c1 = len(tube_vertices)
-            tube_vertices.append(pts_work[-1])
+            last_ring = end_index - segments
+            tube_vertices.append(pts_work[[0, -1]])
+            tube_faces.append(np.column_stack((
+                np.full(segments, end_index), start_index + next_indices, start_index + ring_indices,
+                np.full(segments, end_index + 1), last_ring + ring_indices, last_ring + next_indices,
+            )).reshape(-1, 3))
+            end_index += 2
+        start_index = end_index
 
-            for k in range(segments):
-                k2 = (k + 1) % segments
+    if not tube_vertices:
+        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int64)
+    return np.concatenate(tube_vertices), np.concatenate(tube_faces)
 
-                a = start_index + k
-                b = start_index + k2
-                tube_faces.append((c0, b, a))
 
-                a2 = start_index + (ring_count - 1) * segments + k
-                b2 = start_index + (ring_count - 1) * segments + k2
-                tube_faces.append((c1, a2, b2))
-
-    return np.asarray(tube_vertices, dtype=np.float64), np.asarray(tube_faces, dtype=np.int64)
+def _write_ply_rows(stream, rows, row_format):
+    # Convert bounded batches to Python numbers before formatting ASCII.
+    for start in range(0, len(rows), 65536):
+        batch = rows[start:start + 65536].tolist()
+        stream.write("".join(row_format % tuple(row) for row in batch))
 
 
 def _write_ply_edges(path, vertices, edges, color, metadata=None, *, analytic=False):
@@ -2534,11 +2568,8 @@ def _write_ply_edges(path, vertices, edges, color, metadata=None, *, analytic=Fa
         f.write("property uchar blue\n")
         f.write("end_header\n")
 
-        for v in vertices:
-            f.write(f"{v[0]:.9f} {v[1]:.9f} {v[2]:.9f}\n")
-
-        for i, j in edges:
-            f.write(f"{i} {j} {r} {g} {b}\n")
+        _write_ply_rows(f, vertices, "%.9f %.9f %.9f\n")
+        _write_ply_rows(f, edges, f"%d %d {r} {g} {b}\n")
 
 
 def _write_ply_mesh(path, vertices, faces, color, metadata=None, *, analytic=False):
@@ -2561,11 +2592,8 @@ def _write_ply_mesh(path, vertices, faces, color, metadata=None, *, analytic=Fal
         f.write("property list uchar int vertex_indices\n")
         f.write("end_header\n")
 
-        for v in vertices:
-            f.write(f"{v[0]:.9f} {v[1]:.9f} {v[2]:.9f} {r} {g} {b}\n")
-
-        for a, b_, c in faces:
-            f.write(f"3 {a} {b_} {c}\n")
+        _write_ply_rows(f, vertices, f"%.9f %.9f %.9f {r} {g} {b}\n")
+        _write_ply_rows(f, faces, "3 %d %d %d\n")
 
 
 def _guard_slow_ply_raycast(engine_name, args, mesh, sample_count):
@@ -2578,12 +2606,13 @@ def _guard_slow_ply_raycast(engine_name, args, mesh, sample_count):
         return
 
     raise RuntimeError(
-        "Embree is unavailable and this PLY job is too large for the default trimesh/rtree ray intersector.\n"
+        "This PLY job is too large for the trimesh/rtree ray intersector.\n"
         f"Samples: {sample_count}, mesh faces: {len(mesh.faces)}, samples*faces: {ray_face_product:,}.\n"
         "The fallback can allocate very large candidate arrays on irregular shape models.\n"
         "Install Embree acceleration with 'pip install embreex' or, on Linux/WSL/macOS conda environments, "
         "'conda install -c conda-forge pyembree'.\n"
-        "Alternatively reduce sampling density with -r, or pass --ray-slow to force the fallback."
+        "If the Rust backend is installed, retry with --ray-engine rust.\n"
+        "Alternatively reduce sampling density with -r, or pass --ray-slow to allow trimesh."
     )
 
 
@@ -2663,7 +2692,9 @@ def _write_fitted_latlon_ply(args, outfile):
     else:
         _guard_slow_ply_raycast(engine_name, args, mesh, len(directions))
         if engine_name == "rust":
-            points, hit_mask, info = rust_points(mesh, directions, origin, far_distance, offset_distance, args.batch_size)
+            points, hit_mask, info = rust_points(
+                mesh, directions, origin, far_distance, offset_distance, args.batch_size, backend=intersector
+            )
             args.details.update(info)
         else:
             points, hit_mask = _raycast_surface_points(intersector, directions, origin, far_distance,
