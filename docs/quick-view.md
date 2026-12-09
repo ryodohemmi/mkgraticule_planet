@@ -2,32 +2,39 @@
 
 Add `-q/--qview` to open a window showing the whole grid right after the output file is written. Close the window to finish the command.
 
+## 2D GeoPackage and SpatiaLite
+
 ```sh
 mkgraticule -q -g 10 10 -srs IAU_2015:30100 moon_graticule.gpkg
 ```
 
 For GeoPackage and SpatiaLite, the window shows the lines written to the output file (and the companion point layer, if any) in the output CRS with equal axis scaling. When `-m/--major` is used, major lines are drawn darker and thicker than minor lines. It works with both the degree mode and [`-u meters`](metre-grids.md).
 
+![2D Quick View of the Moon graticule in longitude and latitude](quick-view-2d.png)
+
 ## 3D PLY
 
 ```sh
-mkgraticule -q -mesh shape.obj -g 10 10 -r 1 1 grid.ply
+mkgraticule -q shape-grid.ply -mesh phobos.obj --ray-engine rust
 Rscript standalone/mkgraticule_planet.R -q -mesh shape.obj -g 10 10 -r 1 1 grid-r.ply
 ```
 
 Rotate and zoom the graticule in the saved XYZ coordinate system, with equal axis scaling. Edge and tube PLY previews show only the graticule centerlines. Python also supports Quick View for [kernel-derived ellipsoid PLY](kernels.md) output.
 
+![3D Quick View of the graticule centerlines fitted to the Phobos shape model](quick-view-3d.png)
+
 If the plotting dependency or an interactive display is unavailable, the command prints a warning and keeps the saved PLY file. `--dry-run` skips Quick View.
 
 ## Python
 
-- Requires [matplotlib](https://matplotlib.org/), which is an optional dependency and is not installed with the conda package:
+- The Conda package includes [Matplotlib](https://matplotlib.org/) starting with v2.1.1. Quick View requires an interactive display.
+- For older Conda builds or the standalone Python script in a Conda environment, add Matplotlib to the same environment:
 
     ```sh
-    conda install -c conda-forge matplotlib
+    conda install -c conda-forge matplotlib-base
     ```
 
-    or, for a source checkout, `pip install -e .[quickview]`.
+- For a source checkout installed with pip, use `pip install -e ".[quickview]"`.
 
 - The output file is written before the window opens. If matplotlib is missing, or only a non-interactive backend (for example `Agg`) is available, a warning is printed and the command still finishes successfully with the file written.
 - The command exits when the window is closed.

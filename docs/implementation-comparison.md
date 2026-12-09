@@ -17,7 +17,7 @@ identical binary output or identical geometries near projection-domain limits.
 | Full-360° endpoint de-duplication (`-nde`) | Yes | Yes |
 | Projection latitude parameter overrides | Yes | Yes |
 | Collapsed-feature and projection-center point layer | Yes | Yes |
-| Quick View (`-q`) | Optional matplotlib dependency for 2D and PLY | Base graphics for 2D, optional `rgl` for PLY |
+| Quick View (`-q`) | Matplotlib for 2D and PLY, included in Conda from v2.1.1 | Base graphics for 2D, optional `rgl` for PLY |
 | Preview (`--dry-run`) | Yes; PLY checks options and mesh path only | Same |
 | Optional generation records (`--metadata`) | SQLite table / PLY comments | SQLite table / PLY comments |
 | Preserve previous output if generation fails | Yes | Yes |

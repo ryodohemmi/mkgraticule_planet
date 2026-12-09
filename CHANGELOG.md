@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-09
+
+### Changed
+
+- Install Matplotlib with the Conda package so Python Quick View is available on systems with an interactive display.
+- Add 2D and 3D examples to the [Quick View guide](docs/quick-view.md).
+
 ## [2.1.0] - 2026-12-09
 
 ### Added

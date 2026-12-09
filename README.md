@@ -25,16 +25,15 @@ Full documentation: https://mkgraticule-planet.readthedocs.io/
 ## New in v2.1
 
 `-q` / `--qview` opens a 3D view of the graticule centerlines after saving a
-PLY file in Python or R. The v2.1.0 Conda package also includes the
-experimental Rust engine. Once the v2.1.0 build is available on conda-forge,
-run the following commands to install the package and use both features.
+PLY file in Python or R. The v2.1.1 Conda package includes Matplotlib for
+Quick View and the experimental Rust engine for mesh-based PLY output.
 
 ~~~sh
-conda install -c conda-forge mkgraticule-planet=2.1.0
+conda install -c conda-forge mkgraticule-planet=2.1.1
 mkgraticule -q shape-grid.ply -mesh phobos.obj --ray-engine rust
 ~~~
 
-See the [Quick View guide](docs/quick-view.md) for the optional plotting setup
+See the [Quick View guide](docs/quick-view.md) for plotting setup
 and [Rust engine installation](docs/installation.md#experimental-rust-engine-v20)
 for other installation methods.
 
@@ -149,11 +148,7 @@ conda activate myenv
 
 For Python PLY output, `pip install embreex` in the same conda environment is recommended; the conda package includes the `trimesh`/`rtree` fallback but not Embree acceleration.
 
-For Quick View (`-q/--qview`) with the Python implementation, install matplotlib in the same environment (it is an optional dependency and is not installed with the conda package):
-
-```sh
-conda install -c conda-forge matplotlib
-```
+Starting with v2.1.1, the Conda package includes Matplotlib for [Quick View](docs/quick-view.md) (`-q/--qview`). The viewer requires an interactive display.
 
 #### Option 2: Use standalone scripts directly
 
@@ -493,7 +488,7 @@ Add `-q/--qview` to open a window showing the whole grid right after the output 
 mkgraticule -q -g 10 10 -srs IAU_2015:30100 moon_graticule.gpkg
 ```
 
-- Python: requires [matplotlib](https://matplotlib.org/) (`conda install -c conda-forge matplotlib`), which is an optional dependency. If matplotlib or an interactive display is unavailable, a warning is printed and the output file is still written.
+- Python: uses [Matplotlib](https://matplotlib.org/), included in Conda builds starting with v2.1.1. If Matplotlib or an interactive display is unavailable, the command prints a warning and keeps the output file.
 - R: uses base graphics (a window on Windows, macOS and X11).
 - For PLY, rotate and zoom the graticule centerlines after saving an edge or tube file. R uses the optional `rgl` package for this 3D view. See the [Quick View guide](docs/quick-view.md) for examples and setup.
 

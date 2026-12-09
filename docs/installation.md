@@ -27,11 +27,7 @@ conda activate myenv
 
 For Python PLY output, `pip install embreex` in the same conda environment is recommended; the conda package includes the `trimesh`/`rtree` fallback but not Embree acceleration.
 
-For [Quick View](quick-view.md) (`-q/--qview`) with the Python implementation, install matplotlib in the same environment (it is an optional dependency and is not installed with the conda package):
-
-```sh
-conda install -c conda-forge matplotlib
-```
+Starting with v2.1.1, the Conda package includes Matplotlib for [Quick View](quick-view.md) (`-q/--qview`). The viewer requires an interactive display.
 
 ### Option 2: Use standalone scripts directly
 
@@ -119,19 +115,19 @@ not loaded during `--dry-run`. See [3D PLY](ply.md) for examples.
 
 ## Experimental Rust engine (v2.0)
 
-The v2.1.0 Conda build includes the Rust backend. The planned conda-forge builds
-target Linux x86-64 (`linux-64`, including x86-64 WSL), Windows x86-64
-(`win-64`), macOS Intel (`osx-64`), and macOS Apple Silicon (`osx-arm64`). On
-these platforms, use the following commands once the build is available.
+Conda builds starting with v2.1.0 bundle the Rust backend on Linux x86-64
+(`linux-64`, including x86-64 WSL), Windows x86-64 (`win-64`), macOS Intel
+(`osx-64`), and macOS Apple Silicon (`osx-arm64`). Use the commands below to
+install v2.1.1 and select Rust for mesh-based PLY output.
 
 ```sh
-conda install -c conda-forge mkgraticule-planet=2.1.0
+conda install -c conda-forge mkgraticule-planet=2.1.1
 mkgraticule shape-grid.ply -mesh phobos.obj --ray-engine rust
 ```
 
 On other Conda platforms such as `linux-aarch64`, an unpinned install can
-still select v2.0.1. Use the [source build](#source-builds) instructions to
-enable Rust in v2.1.0 on those platforms.
+still select v2.0.1. Follow the [source build](#source-builds) instructions
+to enable Rust on those platforms.
 
 ### v2.0.1 on Linux x86-64
 

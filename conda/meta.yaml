@@ -1,4 +1,4 @@
-{% set version = "2.1.0" %}
+{% set version = "2.1.1" %}
 
 package:
   name: mkgraticule-planet
@@ -37,10 +37,13 @@ requirements:
     - gdal
     - trimesh
     - rtree
+    - matplotlib-base
 
 test:
   imports:
     - mkgraticule_planet
+    - matplotlib.backends.backend_tkagg  # [not osx]
+    - matplotlib.backends.backend_macosx  # [osx]
   commands:
     - mkgraticule -kgen --body PHOBOS --kernel-info
     - mkgraticule phobos.ply -kgen --body PHOBOS -g 30 30 -r 5 5
