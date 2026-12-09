@@ -9,9 +9,33 @@ import tempfile
 import numpy as np
 
 
-def rust_points(mesh, directions, origin, far, offset, batch):
+_RUST_PROBE_TIMEOUT = 30
+
+
+def bundled_rust_binary():
     name = "mkgraticule-ray.exe" if sys.platform == "win32" else "mkgraticule-ray"
-    bundled = Path(sys.prefix) / "libexec" / "mkgraticule-planet" / "bin" / name
+    return Path(sys.prefix) / "libexec" / "mkgraticule-planet" / "bin" / name
+
+
+def probe_rust_backend(binary):
+    try:
+        version = subprocess.check_output(
+            [binary, "--version"], text=True, errors="replace", stderr=subprocess.PIPE, timeout=_RUST_PROBE_TIMEOUT
+        ).split()
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Rust backend at {binary} did not respond to --version within {exc.timeout:g} seconds") from exc
+    except OSError as exc:
+        raise RuntimeError(f"Unable to run Rust backend at {binary}: {exc}") from exc
+    except subprocess.CalledProcessError as exc:
+        reason = exc.stderr.strip() or f"exit status {exc.returncode}"
+        raise RuntimeError(f"Unable to query Rust backend at {binary}: {reason}") from exc
+    if len(version) != 3 or version[0] != "mkgraticule-ray" or version[2] != "MKGRAY01":
+        raise RuntimeError(f"Incompatible mkgraticule-ray protocol at {binary} (expected MKGRAY01)")
+    return binary, version[1]
+
+
+def _find_rust_backend():
+    bundled = bundled_rust_binary()
     binary = bundled if bundled.is_file() else shutil.which("mkgraticule-ray")
     if not binary:
         raise RuntimeError(
@@ -23,12 +47,11 @@ def rust_points(mesh, directions, origin, far, offset, batch):
             "from the source checkout and add Cargo's binary directory to PATH.\n"
             "You can also retry with --ray-engine auto."
         )
-    try:
-        version = subprocess.check_output([binary, "--version"], text=True, stderr=subprocess.PIPE).split()
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError("Unable to query the mkgraticule-ray version") from exc
-    if len(version) != 3 or version[0] != "mkgraticule-ray" or version[2] != "MKGRAY01":
-        raise RuntimeError("Incompatible mkgraticule-ray protocol")
+    return probe_rust_backend(binary)
+
+
+def rust_points(mesh, directions, origin, far, offset, batch, *, backend=None):
+    binary, version = _find_rust_backend() if backend is None else backend
     with tempfile.TemporaryDirectory(prefix="mkgraticule-rays-") as temp:
         request, response = (Path(temp) / name for name in ("input", "hits"))
         with request.open("wb") as stream:
@@ -39,9 +62,14 @@ def rust_points(mesh, directions, origin, far, offset, batch):
                 d = directions[first:first + batch]
                 np.column_stack((origin + far * d, -d)).astype("<f8", copy=False).tofile(stream)
         try:
-            subprocess.run([binary, request, response], check=True, capture_output=True, text=True)
+            subprocess.run(
+                [binary, request, response], check=True, capture_output=True, encoding="utf-8", errors="replace"
+            )
+        except OSError as exc:
+            raise RuntimeError(f"Unable to run Rust backend at {binary}: {exc}") from exc
         except subprocess.CalledProcessError as exc:
-            raise RuntimeError(f"mkgraticule-ray failed: {exc.stderr.strip()}") from exc
+            reason = exc.stderr.strip() or f"exit status {exc.returncode}"
+            raise RuntimeError(f"Rust backend at {binary} failed: {reason}") from exc
         with response.open("rb") as stream:
             header = stream.read(16)
             if len(header) != 16:
@@ -68,4 +96,4 @@ def rust_points(mesh, directions, origin, far, offset, batch):
                                         origin + far * d, unitize(-d))
         points[indices[valid]] = locations + offset * d[valid]
         hit[indices[~valid]] = False
-    return points, hit, {"backend_version": version[1], "rust_threads": threads}
+    return points, hit, {"backend_version": version, "rust_threads": threads}

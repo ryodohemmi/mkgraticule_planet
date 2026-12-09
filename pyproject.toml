@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mkgraticule_planet"
-version = "2.1.1"
+version = "2.2.0"
 description = "Create planetary graticules from a CRS, shape mesh or SPICE text kernels as GeoPackage, SpatiaLite or 3D PLY"
 readme = "README.md"
 license = "Apache-2.0"

@@ -72,8 +72,8 @@ The estimate is `vertices × 16 bytes` (2D coordinates in WKB). It is approximat
 
 These options are grouped separately in `--help`. See [3D PLY](ply.md).
 
-Both implementations use the same names and defaults. R uses Rvcg and does not
-require Python. `--ray-slow` selects Python's fallback behaviour; R accepts it as
+The shared options use the same names and defaults. R uses Rvcg and does not
+require Python. `--ray-slow` allows large jobs in Python; R accepts it as
 a compatibility flag and reports that it is ignored by the Rvcg accelerator.
 
 | Option | Default | Description |
@@ -84,7 +84,8 @@ a compatibility flag and reports that it is ignored by the Rvcg accelerator.
 | `-odist`, `--offset-distance` | `0` | Absolute outward offset applied to fitted vertices. |
 | `-ofrac`, `--offset-fraction` | `0` | Outward offset as a fraction of the mesh radius. Mutually exclusive with `-odist`. |
 | `-rbatch`, `--ray-batch` | `200000` | Ray-casting batch size. |
-| `-rslow`, `--ray-slow` | off | Allow the `trimesh`/`rtree` intersector when Embree is unavailable. |
+| `--ray-engine` | `auto` | Python mesh PLY engine. `auto` tries Embree, bundled Rust, then `trimesh`/`rtree`. Select an engine with `embree`, `rust` or `trimesh`. |
+| `-rslow`, `--ray-slow` | off | Allow large jobs to use the `trimesh`/`rtree` intersector. |
 | `-prgb`, `--ply-rgb R,G,B` | `255,255,255` | Colour of the output. |
 | `-trad`, `--tube-rad` | `0` | If > 0, write a tube mesh instead of edge primitives. |
 | `-tseg`, `--tube-seg` | `8` | Radial segments of the tube cross-section. |
@@ -102,7 +103,7 @@ The previous long option names (`--mesh`, `--origin`, `--far-scale`, `--batch-si
 | `-r` below the floor / output above 100 MB | Confirmation (see [Output size check](#output-size-check)) |
 | `-nde`, `-skipf`, `-p` with `-u meters` | Ignored (notice printed) |
 
-## Kernel and engine options (Python)
+## SPICE text kernel options (Python)
 
 | Option | Default | Effect |
 | ------ | ------- | ------ |
@@ -115,6 +116,5 @@ The previous long option names (`--mesh`, `--origin`, `--far-scale`, `--batch-si
 | `--projection` | Geographic | PROJ conversion on the kernel ellipsoid for 2D output. |
 | `--latitude-type` | Planetocentric for kernel PLY, geodetic for kernel 2D | `planetocentric` or `planetographic`. |
 | `--coordinate-unit` | km | Length unit for kernel PLY. Use `m` for metres. |
-| `--ray-engine` | `auto` | `auto`, `embree`, `trimesh` or experimental `rust` for mesh PLY. |
 
 See [SPICE text kernels](kernels.md) for coordinate definitions and supported syntax.

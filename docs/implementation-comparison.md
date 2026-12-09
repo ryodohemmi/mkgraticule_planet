@@ -26,7 +26,7 @@ identical binary output or identical geometries near projection-domain limits.
 | Partial reprojection (`-p`) | Yes | Yes |
 | Near-global, limited-domain projection guard | Yes | Yes |
 | Fitted 3D PLY, mesh ray casting, tubes | Yes | Yes |
-| PLY ray backend | Embree, or trimesh/rtree fallback | Rvcg / VCGLIB |
+| PLY ray backend | Embree, bundled Rust, then trimesh/rtree in auto mode | Rvcg / VCGLIB |
 | Degree-mode default `-g` | `5 5` | `5 5` |
 | Degree-mode default `-r` | `0.1 0.1` | `0.1 0.1` |
 | Metre-mode default `-g` | `5000 5000` | `5000 5000` |

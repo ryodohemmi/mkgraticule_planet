@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.2.0]
+
+### Changed
+
+- Mesh PLY generation with `--ray-engine auto` tries Embree, a compatible bundled Rust executable, then trimesh/rtree. The log and PLY metadata report the engine used.
+- Group the Python CLI help for kernel inputs and mesh PLY, and list the Rust engine in the message for oversized trimesh jobs.
+- Speed up PLY generation by assembling polylines and tube geometry in NumPy and writing ASCII rows in batches. Benchmark runs wrote to WSL's ext4 `/tmp` and used eight Rust threads. The first samples can include lazy imports and cache warm-up. The PLY output timing includes ASCII formatting and file writes, which were measured together.
+
 ## [2.1.1] - 2026-12-09
 
 ### Changed

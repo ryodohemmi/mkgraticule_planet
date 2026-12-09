@@ -146,7 +146,7 @@ conda activate myenv
 > **Note:** GDAL does not provide pre-built wheels on PyPI, so `pip install` cannot
 > resolve the GDAL dependency reliably. Installing via conda is recommended.
 
-For Python PLY output, `pip install embreex` in the same conda environment is recommended; the conda package includes the `trimesh`/`rtree` fallback but not Embree acceleration.
+The Conda package includes the Rust and `trimesh`/`rtree` engines for Python mesh PLY. Install `embreex` with pip in the same environment to make Embree available to `--ray-engine auto`.
 
 Starting with v2.1.1, the Conda package includes Matplotlib for [Quick View](docs/quick-view.md) (`-q/--qview`). The viewer requires an interactive display.
 
@@ -198,7 +198,7 @@ conda env create -f docs/setup/phobos-latlon-grid.yml
 conda activate phobos-latlon-grid
 ```
 
-Embree acceleration is strongly recommended for shape-model PLY output. The `trimesh`/`rtree` fallback is useful for small jobs, but can require very large temporary arrays on irregular meshes. As of May 2026, `pip install embreex` is the recommended Embree path for current Python versions.
+For shape-model PLY, the default engine order is Embree, bundled Rust, then `trimesh`/`rtree`. Install `embreex` with pip for Embree acceleration, or select an installed Rust engine explicitly with `--ray-engine rust`.
 
 ```sh
 pip install embreex
@@ -660,7 +660,7 @@ The existing grid options are reused:
 
 Examples below use the short PLY aliases. Use `--offset-distance` / `-odist` for an absolute outward offset, or `--offset-fraction` / `-ofrac` for an offset relative to the mesh radius; these two offset options are mutually exclusive.
 
-Install an Embree binding for the fast ray path; as of May 2026, `pip install embreex` is recommended for current Python versions. Without Embree, the Python CLI uses the default `trimesh`/`rtree` ray intersector only for small jobs; larger jobs fail fast before ray casting because the fallback can allocate very large candidate arrays on irregular shape models. Pass `--ray-slow` / `-rslow` only if you intentionally want to force that fallback.
+For mesh PLY, Python defaults to `--ray-engine auto`, which tries Embree, then the Rust engine bundled with the Conda package, then `trimesh`/`rtree`. An independently installed Rust executable can be selected with `--ray-engine rust`. Large `trimesh` jobs stop before ray casting because the engine can allocate very large candidate arrays on irregular shape models. Pass `--ray-slow` / `-rslow` to allow that engine on large jobs.
 
 ### Python / GDAL (conda)
 ```sh
