@@ -49,14 +49,14 @@ CI requires R tests and sets
 the installed command entry points. The suite
 does not exercise interactive Quick View windows or every OS/GDAL combination.
 
-On Windows, when conda-forge selects KernSmooth build
-`2.23_27-r45h7b60e98_0`, CI verifies and loads the matching R 4.5 binary
-from a frozen Posit CRAN snapshot in a temporary R library. The affected
-conda-forge binary can fail as sf loads classInt and KernSmooth, depending
-on where Windows loads the DLLs. CI logs the selected KernSmooth path and
-runs the same R integration tests. Remove the workaround after conda-forge
-publishes a rebuilt KernSmooth package and the Windows jobs select it.
-[Upstream issue](https://github.com/conda-forge/r-base-feedstock/issues/428).
+On Windows, conda-forge KernSmooth build `2.23_27-r45h7b60e98_0` could
+fail to load as sf loads classInt and KernSmooth, depending on where
+Windows loads the DLLs. The rebuilt build `_1` fixes this, so CI no longer
+loads KernSmooth from a CRAN snapshot. CI logs the selected KernSmooth path.
+To discard a cached CI environment, change the date in
+`cache-environment-key` in `.github/workflows/tests.yml`.
+[Upstream issue](https://github.com/conda-forge/r-base-feedstock/issues/428),
+[rebuild](https://github.com/conda-forge/r-kernsmooth-feedstock/pull/26).
 
 ### Weekly dependency compatibility checks
 
