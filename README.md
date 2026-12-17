@@ -78,6 +78,7 @@ CRS and mesh generation using its own R stack. See the [Python API](docs/python-
 - [Output fields](#output-fields)
 - [3D PLY fitted to an OBJ shape model](#3d-ply-fitted-to-an-obj-shape-model)
 - [Acknowledgement](#acknowledgement)
+- [AI usage disclosure](#ai-usage-disclosure)
 - [Citation](#citation)
 - [License](#license)
 
@@ -711,6 +712,13 @@ This project is based on the GDAL sample script:
 https://github.com/OSGeo/gdal/blob/master/swig/python/gdal-utils/osgeo_utils/samples/mkgraticule.py
 
 The R implementation was developed as an `sf`-based companion workflow for the same `mkgraticule_planet` concept.
+
+## AI usage disclosure
+
+Generative AI coding assistants (OpenAI Codex and Anthropic Claude Code) were
+used to help write, refactor, test and debug the code in this repository.
+The author made the design decisions, reviewed and tested all AI-assisted
+changes, and takes full responsibility for the software.
 
 ## Citation
 
