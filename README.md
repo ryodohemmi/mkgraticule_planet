@@ -707,7 +707,7 @@ python standalone/mkgraticule_planet.py \
 
 ## Acknowledgement
 
-This project is based on the GDAL sample script:
+This project was inspired by the GDAL sample script:
 
 https://github.com/OSGeo/gdal/blob/master/swig/python/gdal-utils/osgeo_utils/samples/mkgraticule.py
 
