@@ -5,7 +5,7 @@
 
 Create planetary-scale graticules with multi-format labels for any **GDAL/PROJ-supported CRS** — exported as **GeoPackage**, **SpatiaLite**, or fitted **3D PLY**.
 
-A Python library and CLI for generating graticules from a CRS, shape mesh or SPICE text kernels.
+A Python library and CLI for generating graticules from a CRS, georeferenced raster, shape mesh or SPICE text kernels.
 
 ## Quick start (conda-forge, recommended)
 
@@ -21,6 +21,23 @@ required runtime libraries already installed, including setups without conda.
 See [Installation](#installation) for environment setup and standalone usage.
 
 Full documentation: https://mkgraticule-planet.readthedocs.io/
+
+## Raster grids in v2.3
+
+Use a georeferenced image or DEM to set both the output CRS and the grid footprint.
+Python and R clip the lines to the outer pixel edges, including rotated rasters.
+NoData cells inside the footprint keep their grid lines.
+
+```sh
+mkgraticule --raster moon.tif --dry-run moon.gpkg
+mkgraticule -raster moon.tif -g 1 1 -q moon.gpkg
+Rscript standalone/mkgraticule_planet.R --raster moon.tif -g 1 1 moon-r.gpkg
+```
+
+Use `-r` for line sampling resolution. Omit `-srs` and `-e` with `--raster`.
+Degree grids stop at 360° longitude. For a 350° to 370° raster, the grid
+covers 350° to 360° and the CLI warns about the omitted portion.
+See [Raster grids](docs/usage.md#raster-grids) for projected and polar examples.
 
 ## New in v2.1
 
@@ -275,8 +292,8 @@ For this reason, the 2D GIS outputs focus on formats that preserve CRS informati
 
 ## Usage
 
-From v1.4.0, **`-s` / `-srs` / `--srs` is required for CRS-based 2D output**, including
-`--dry-run`. There is no default CRS. If an older Moon command omitted it, add
+For 2D output, supply `-s` / `-srs` / `--srs`, a reference raster, or Python kernel options.
+There is no default CRS. If an older Moon command omitted it, add
 `-srs IAU_2015:30100`; for other bodies, specify the intended CRS. PLY uses the
 input mesh coordinate system and does not require `-srs`.
 
@@ -430,8 +447,8 @@ Rscript mkgraticule_planet.R -g 10 10 \
 
 By default, `-g`, `-r`, `-m` and `-e` are in degrees. With `-u meters` (default: `-u degrees`) they are interpreted as metres in the projected output CRS, and an easting/northing grid is written directly in that CRS, without reprojection. This is a planar grid similar to QGIS's Create Grid, not a degree-based graticule.
 
-- Requires a projected `-srs` whose linear unit is the metre; otherwise the command stops with an error.
-- `-e` is required and is given in projected metres (`xmin ymax xmax ymin`).
+- Requires a projected CRS with metre units.
+- Supply `-e` in projected metres (`xmin ymax xmax ymin`) or use `--raster` for both CRS and footprint.
 - Grid lines are placed at integer multiples of the step (anchored at 0) and span the extent.
 - Defaults are `-g 5000 5000` and `-r 100 100` (metres). Lines are sampled at the `-r` spacing; see [Output size check](#output-size-check) for the recommended range.
 - Output fields are `x`, `y` and `grid_type` (see [Output fields](#output-fields)); no companion point layer is written.

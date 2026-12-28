@@ -40,7 +40,7 @@ mkgraticule ... -nde
 ## Planetary CRS
 
 The `-srs` option (also `-s` and `--srs`) accepts any coordinate reference system supported by GDAL / PROJ.
-It is required for 2D output (including `--dry-run`) and has no default. PLY uses
+For 2D output, a [reference raster](usage.md#raster-grids) or Python kernel can also supply the CRS. PLY uses
 input mesh coordinates and does not require this option.
 In both Python and R, this includes authority codes, custom PROJ strings, WKT
 strings, and paths to CRS definition files (`.wkt` or `.prj`). Quote paths that

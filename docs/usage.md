@@ -1,7 +1,8 @@
 # Usage
 
-From v1.4.0, **`-s` / `-srs` / `--srs` is required for CRS-based GeoPackage and SpatiaLite output**,
-including `--dry-run`; there is no default CRS. Missing or blank CRS values stop
+GeoPackage and SpatiaLite output require a CRS, including for `--dry-run`.
+Use `-s` / `-srs` / `--srs`, a reference raster, or [Python kernel options](kernels.md).
+Missing or blank CRS values stop
 before creating directories or replacing output. To retain the previous Moon
 CRS, add `-srs IAU_2015:30100` to older commands. For other bodies, specify the
 intended CRS. PLY uses input mesh coordinates and does not require `-srs`.
@@ -9,6 +10,73 @@ intended CRS. PLY uses input mesh coordinates and does not require `-srs`.
 All three CRS aliases take a value. The old `-s` skip-failures flag has moved to
 `-skipf`; update old commands to use `-skipf` or the unchanged `--skipfailures`.
 The program never guesses the old meaning of `-s` from the presence of a value.
+
+## Raster grids
+
+Use a georeferenced raster as a template for a GeoPackage or SpatiaLite grid.
+Both CLIs read the raster dimensions, affine geotransform and CRS. The footprint
+follows the outer pixel edges, including rotation and shear. Pixel values, masks
+and NoData have no effect on the lines.
+
+```sh
+mkgraticule --raster moon.tif --dry-run moon.gpkg
+mkgraticule -raster moon.tif -g 1 1 -r 0.1 0.1 -m 5 5 --metadata -q moon.gpkg
+Rscript standalone/mkgraticule_planet.R --raster moon.tif -g 1 1 moon.sqlite
+
+# For a polar stereographic raster in metres, use a 10 km planar grid
+mkgraticule --raster south_pole.tif -u meters -g 10000 10000 polar.gpkg
+```
+
+- Choose either `--raster` or `-srs` with an optional `-e`. Mesh inputs, kernel
+  options and projection parameter overrides conflict with raster input.
+  GDAL must report a geographic or projected CRS and an invertible affine
+  transform. A compound CRS supplies its horizontal component. A bound CRS
+  supplies its source grid. Warp GCP-only or RPC-only imagery to a
+  georeferenced grid first.
+- Grid lines fall at multiples of `-g` measured from zero. For a small image
+  with no lines at the default spacing, reduce `-g`. The `-r` option controls
+  the spacing of vertices along each line, independently of the pixel size.
+- Degree grids stop at 360° longitude. A 350° to 370° raster gets lines only
+  from 350° to 360°. A 0° to 370° raster gets the original 0° to 360° grid
+  once. Neither case wraps the excess onto 0° to 10°. Both CLIs warn when
+  a candidate parallel or meridian would extend beyond 360°, including in
+  `--dry-run`. A raster lying entirely at or beyond 360° has no usable width
+  and generation stops. Latitude stays within ±90°.
+- The 360° edge remains at 360° in the geometry and carries `lon=0`.
+  Regional rasters crossing −180° retain their continuous coordinates.
+  For example, an east-positive grid at −190° has `lon=170` and the
+  label 170°E. A west-positive IAU grid labels positive longitude 7° as
+  7°W. See [Output fields](output-fields.md) for the label conventions.
+- Geographic, equirectangular and Mercator grids follow the raster's longitude
+  placement across map seams. For a north-up global map rounded to whole pixels,
+  the outer grid lines can snap to the image edges by up to half a pixel when
+  both ends of an axis match the global limits within that tolerance. When all
+  four edges match the 0° to 360°, −90° to 90° globe within this tolerance,
+  rounding alone does not trigger the longitude warning.
+- For other projections, the program inverse-projects samples from all four
+  edges. A footprint containing a projected pole uses all longitudes. If part
+  of an edge is outside the projection domain, interior samples and a margin
+  help estimate the visible range. When the entire border is outside the
+  domain, the program considers a global grid before clipping.
+- Lines are clipped in raster coordinates. Projection gaps can split a line
+  into several features with the same `row_no`. The preview estimates candidate
+  lines before clipping. Use a finer `-r` for strongly curved projected lines.
+- `--metadata` records the raster filename, dimensions and six GDAL transform
+  coefficients along with the CRS and candidate extent.
+
+### Raster coverage limits
+
+- For a raster wider than 360°, the grid covers at most one longitude cycle.
+  For example, a −10° to 370° raster uses 0° to 360°, omitting both the
+  portion west of 0° and the portion east of 360°.
+- Outside equirectangular and Mercator projections, a parallel can stop up
+  to one longitude sampling interval (the first value of `-r`) short of the
+  map seam. A meridian on the seam may appear on only one side. This affects
+  projections such as Mollweide, Robinson, sinusoidal and cylindrical equal-area.
+- In cylindrical equal-area projections, no grid is drawn more than 180°
+  from the central meridian. For a spherical map with radius R, central
+  meridian 0°, standard parallel 0°, zero false easting and X from 0 to 2πR,
+  the right half of the raster remains empty.
 
 ## Output safety and generation records
 
@@ -45,7 +113,8 @@ files, asks no confirmation questions, and opens no Quick View window, even with
 
 The estimate is before reprojection and excludes attributes, indexes and storage
 overhead. It cannot predict which features will collapse or fail reprojection.
-Python's near-global projection-domain check still applies. For PLY, an existing
+Python's near-global projection-domain check applies to manually specified extents.
+Raster grids clip valid projected segments to the template footprint. For PLY, an existing
 input mesh path and valid CLI options are required, but the mesh is not loaded,
 ray casting is not performed, and output geometry/size are not estimated.
 
@@ -221,7 +290,9 @@ All options are listed in the [CLI reference](cli-reference.md).
                                  phobos_graticule.gpkg
     ```
 
-If `-m/--major` is set: `grid_type` will be `"major"` or `"minor"`.
+With `-m/--major`, `grid_type` is `"major"` or `"minor"`. In degree grids,
+0° and 360° represent the same meridian and both receive the major label,
+even when the major interval does not divide 360° evenly.
 If omitted: `grid_type` is NULL.
 
 ## Metre-based grids, Quick View and the output size check

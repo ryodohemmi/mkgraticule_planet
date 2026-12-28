@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.3.0]
+
+### Added
+
+- Use `-raster` / `--raster` in Python and R or `raster=` in the Python API to derive a 2D grid's CRS and extent from a georeferenced raster. Degree and metre grids are clipped to the outer pixel edges, including rotated footprints. Generation records include the raster name, size and geotransform.
+
+### Fixed
+
+- Respect latitude and longitude axis order on west-positive IAU projections and use the CRS longitude direction for east/west labels. This also applies to explicit `-srs` grids.
+- Python now writes the projection center to the `point` layer for Mercator grids such as EPSG:3857, including grids created with `-srs` alone. This matches the existing R output.
+- Both CLIs place polar stereographic center points at the pole, including when the CRS specifies a standard parallel. Python also joins clipped arcs that meet at the start of a closed parallel.
+- Classify the 360° meridian as a major line whenever the 0° meridian is major.
+- Python preserves planetocentric latitude when projecting explicit IAU grids such as `-srs IAU_2015:49912`. R can read projected WKT with legacy IAU identifiers using the embedded geographic definition.
+
 ## [2.2.0] - 2026-12-09
 
 ### Changed

@@ -26,6 +26,7 @@ See [Installation](installation.md) and [Usage](usage.md) for details.
 
 ## Features
 
+* Generate a [grid matching a raster](usage.md#raster-grids) in Python or R with `mkgraticule --raster moon.tif moon.gpkg`. The grid uses the raster's CRS and follows its outer edges.
 * Supports **IAU 2015 planetary coordinate systems**
     * QGIS-friendly output suitable for map production: label fields allow immediate graticule labeling, and CRS metadata ([`definition_12_063`](https://www.geopackage.org/spec/#gpkg_spatial_ref_sys_cols_crs_wkt)) ensures that IAU coordinate systems are correctly recognized when the GeoPackage is loaded in QGIS (GeoPackage only).
 * Generates degree-based latitude/longitude graticules even when the output CRS is a metre-based projected CRS

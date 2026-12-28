@@ -6,7 +6,7 @@ suppressPackageStartupMessages({
   library(RSQLite)
 })
 
-VERSION <- "2.2.0"
+VERSION <- "2.3.0"
 args <- commandArgs(trailingOnly = TRUE)
 
 usage <- function(status = 0) {
@@ -44,14 +44,16 @@ usage <- function(status = 0) {
     "      Record generation settings in a SQLite table or PLY comments.\n",
     "  -s, -srs, --srs SRS\n",
     "      Set target spatial reference (IAU/EPSG code, PROJ/WKT string, or .wkt/.prj file).\n",
-    "      Required for 2D output; no default. Not required for PLY.\n",
+    "      Required for 2D output unless using --raster.\n",
     "      See https://spatialreference.org/\n",
+    "  -raster, --raster PATH\n",
+    "      Use a raster's CRS and clip to its footprint. Exclusive with -srs and -e.\n",
     "  -e, --extent ulx uly lrx lry\n",
     "      Set a spatial extent of the output file\n",
     "      Maps to: lon-min lat-max lon-max lat-min\n",
     "      Requires ulx < lrx and uly > lry.\n",
     "      Default: -180 90 180 -90 (global)\n",
-    "      With -u meters, the extent is given in projected CRS meters and is required.\n",
+    "      With -u meters, specify projected metres or use --raster.\n",
     "      Legacy aliases: --lon-min --lat-max --lon-max --lat-min\n",
     "  -g, --grid xstep ystep\n",
     "      Set grid size [xstep ystep] in degrees (default: 5 5)\n",
@@ -244,6 +246,11 @@ parse_args <- function(args) {
       next
     }
 
+    if (key %in% c("-raster", "--raster")) {
+      res[["raster"]] <- expect_n_values(args, i, 1, key)[1]
+      i <- i + 2
+      next
+    }
     if (key %in% c("-s", "-srs", "--srs")) {
       if (i == length(args) || startsWith(args[i + 1L], "-")) {
         stop(sprintf("Missing CRS value for %s; specify a CRS code, PROJ/WKT string, or .wkt/.prj file.", key), call. = FALSE)
@@ -684,20 +691,12 @@ infer_geo_crs_from_srs <- function(srs_code) {
   wkt <- crs_obj$wkt
   auth <- extract_base_geographic_authority(wkt)
   if (!is.null(auth)) {
-    return(auth)
+    # Legacy IAU identifiers may be absent from the local PROJ database.
+    if (!startsWith(auth, "IAU") ||
+        tryCatch(!is.na(st_crs(auth)), error = function(e) FALSE)) return(auth)
   }
 
   fallback_geographic_crs_from_wkt(wkt)
-}
-
-make_meridian <- function(lon, lat_min, lat_max, step) {
-  lat <- seq_inclusive(lat_min, lat_max, step)
-  st_linestring(cbind(rep(lon, length(lat)), lat))
-}
-
-make_parallel <- function(lat, lon_min, lon_max, step) {
-  lon <- seq_inclusive(lon_min, lon_max, step)
-  st_linestring(cbind(lon, rep(lat, length(lon))))
 }
 
 terminal_width <- function(default = 80L) {
@@ -816,6 +815,20 @@ get_projection_center_lat_lon <- function(crs_obj) {
   list(lat = center_lat, lon = center_lon)
 }
 
+# sf_project's visual order varies for west-positive and spherical IAU axes.
+# Request authority order explicitly and keep grid coordinates in x/y order.
+latitude_first <- function(crs) {
+  axes <- regmatches(crs$wkt, gregexpr('AXIS[[]"[^"]+",[[:space:]]*[a-z]+', crs$wkt))[[1]]
+  length(axes) >= 2 && grepl("north$", axes[1]) && grepl("(east|west)$", axes[2])
+}
+
+grid_project <- function(src, dst, coords) {
+  if (latitude_first(src)) coords <- coords[, 2:1, drop = FALSE]
+  out <- sf_project(src, dst, coords, keep = TRUE, warn = FALSE, authority_compliant = TRUE)
+  if (latitude_first(dst)) out <- out[, 2:1, drop = FALSE]
+  out
+}
+
 transform_points_safe <- function(coords, crs_src, crs_dst) {
   coords <- as.matrix(coords)
   if (length(coords) == 0L) {
@@ -849,14 +862,7 @@ transform_points_safe <- function(coords, crs_src, crs_dst) {
   sf_project_available <- "sf_project" %in% getNamespaceExports("sf")
   if (sf_project_available) {
     out <- tryCatch(
-      sf::sf_project(
-        from = crs_src,
-        to = crs_dst,
-        pts = coords,
-        keep = TRUE,
-        warn = FALSE,
-        authority_compliant = FALSE
-      ),
+      grid_project(crs_src, crs_dst, coords),
       error = function(e) NULL
     )
     if (!is.null(out)) {
@@ -924,7 +930,7 @@ new_parallel_line_row <- function(row, lat, grid_type = NA_character_) {
   )
 }
 
-new_meridian_line_row <- function(row, lon, grid_type = NA_character_) {
+new_meridian_line_row <- function(row, lon, grid_type = NA_character_, east_lon = lon) {
   data.frame(
     row_no = as.integer(row),
     lat = NA_real_,
@@ -932,10 +938,10 @@ new_meridian_line_row <- function(row, lon, grid_type = NA_character_) {
     lat_90 = NA_character_,
     lat_ns = NA_character_,
     lon_180 = lon_180_label(lon),
-    lon_ew = lon_ew_label(lon),
+    lon_ew = lon_ew_label(east_lon),
     lon_360 = lon_360_label(lon),
-    lon_360e = lon_360e_label(lon),
-    lon_360w = lon_360w_label(lon),
+    lon_360e = lon_360e_label(east_lon),
+    lon_360w = lon_360w_label(east_lon),
     grid_type = if (is.null(grid_type)) NA_character_ else as.character(grid_type),
     stringsAsFactors = FALSE
   )
@@ -958,7 +964,7 @@ new_parallel_point_row <- function(row, lat, point_role = "collapsed") {
   )
 }
 
-new_meridian_point_row <- function(row, lon, point_role = "collapsed") {
+new_meridian_point_row <- function(row, lon, point_role = "collapsed", east_lon = lon) {
   data.frame(
     row_no = as.integer(row),
     lat = NA_real_,
@@ -966,16 +972,16 @@ new_meridian_point_row <- function(row, lon, point_role = "collapsed") {
     lat_90 = NA_character_,
     lat_ns = NA_character_,
     lon_180 = lon_180_label(lon),
-    lon_ew = lon_ew_label(lon),
+    lon_ew = lon_ew_label(east_lon),
     lon_360 = lon_360_label(lon),
-    lon_360e = lon_360e_label(lon),
-    lon_360w = lon_360w_label(lon),
+    lon_360e = lon_360e_label(east_lon),
+    lon_360w = lon_360w_label(east_lon),
     point_role = point_role,
     stringsAsFactors = FALSE
   )
 }
 
-new_center_point_row <- function(center_lat, center_lon) {
+new_center_point_row <- function(center_lat, center_lon, east_lon = center_lon) {
   data.frame(
     row_no = 1L,
     lat = if (is.null(center_lat)) NA_real_ else as.numeric(center_lat),
@@ -983,10 +989,10 @@ new_center_point_row <- function(center_lat, center_lon) {
     lat_90 = if (is.null(center_lat)) NA_character_ else lat_90_label(center_lat),
     lat_ns = if (is.null(center_lat)) NA_character_ else lat_ns_label(center_lat),
     lon_180 = if (is.null(center_lon)) NA_character_ else lon_180_label(center_lon),
-    lon_ew = if (is.null(center_lon)) NA_character_ else lon_ew_label(center_lon),
+    lon_ew = if (is.null(center_lon)) NA_character_ else lon_ew_label(east_lon),
     lon_360 = if (is.null(center_lon)) NA_character_ else lon_360_label(center_lon),
-    lon_360e = if (is.null(center_lon)) NA_character_ else lon_360e_label(center_lon),
-    lon_360w = if (is.null(center_lon)) NA_character_ else lon_360w_label(center_lon),
+    lon_360e = if (is.null(center_lon)) NA_character_ else lon_360e_label(east_lon),
+    lon_360w = if (is.null(center_lon)) NA_character_ else lon_360w_label(east_lon),
     point_role = "center",
     stringsAsFactors = FALSE
   )
@@ -1102,7 +1108,7 @@ meter_ticks <- function(vmin, vmax, step, eps = 1e-9) {
 # Sample positions from vmin to vmax (both included) spaced by res.
 meter_samples <- function(vmin, vmax, res) {
   s <- seq(vmin, vmax, by = res)
-  if (length(s) > 0L && vmax - s[length(s)] < 1e-9 * max(1, abs(vmax))) {
+  if (length(s) > 1L && vmax - s[length(s)] < 1e-9 * max(1, abs(vmax))) {
     s <- s[-length(s)]
   }
   c(s, vmax)
@@ -1119,12 +1125,14 @@ count_samples <- function(vmin, vmax, step) {
 }
 
 # Lines and vertices the grid would contain. An upper bound; needs no CRS.
-estimate_grid <- function(is_meters, xmin, xmax, ymin, ymax, xstep, ystep, xres, yres, nde) {
-  if (is_meters) {
+estimate_grid <- function(is_meters, xmin, xmax, ymin, ymax, xstep, ystep, xres, yres, nde, raster = FALSE) {
+  if (is_meters || raster) {
     n_x <- max(0, floor(xmax / xstep + 1e-9) - ceiling(xmin / xstep - 1e-9) + 1)
     n_y <- max(0, floor(ymax / ystep + 1e-9) - ceiling(ymin / ystep - 1e-9) + 1)
     per_h <- ceiling((xmax - xmin) / xres) + 1
     per_v <- ceiling((ymax - ymin) / yres) + 1
+    if (!is_meters && nde && abs(xmax - xmin - 360) < 1e-9 && n_x > 1 &&
+        abs(xmin + (n_x - 1) * xstep - xmax) < 1e-9) n_x <- n_x - 1
   } else {
     n_x <- count_samples(xmin, xmax, xstep)
     n_y <- count_samples(ymin, ymax, ystep)
@@ -1166,7 +1174,7 @@ ask_yes_no <- function(question) {
 # Recommended range per axis: floor <= res <= step/2, with floor = 0.1 degrees or 10 m;
 # when step/2 is smaller than the floor, the floor is relaxed to step/2.
 # Quits with status 1 (before anything is written) unless the user answers yes or -y is given.
-confirm_output_size <- function(is_meters, xmin, xmax, ymin, ymax, xstep, ystep, xres, yres, nde, yes) {
+confirm_output_size <- function(is_meters, xmin, xmax, ymin, ymax, xstep, ystep, xres, yres, nde, yes, raster = FALSE) {
   unit <- if (is_meters) "m" else "degrees"
   floor_res <- if (is_meters) RES_FLOOR_METERS else RES_FLOOR_DEGREES
   low <- character(0)
@@ -1180,7 +1188,7 @@ confirm_output_size <- function(is_meters, xmin, xmax, ymin, ymax, xstep, ystep,
     }
   }
 
-  est <- estimate_grid(is_meters, xmin, xmax, ymin, ymax, xstep, ystep, xres, yres, nde)
+  est <- estimate_grid(is_meters, xmin, xmax, ymin, ymax, xstep, ystep, xres, yres, nde, raster)
   size <- est$vertices * BYTES_PER_VERTEX
 
   for (msg in high) message(sprintf("NOTE: %s.", msg))
@@ -1504,6 +1512,229 @@ reproject_grid <- function(grid, crs, skip, partial) {
   transformed[!failed, , drop = FALSE]
 }
 
+read_raster_frame <- function(path) {
+  info <- sf::gdal_read(path, read_data = FALSE)
+  if (!length(info$bands)) stop("Select a raster dataset with at least one band.")
+  wkt <- info$crs$wkt
+  if (!is.na(info$crs) && wkt_top_keyword(wkt) %in% c("COMPOUNDCRS", "BOUNDCRS")) {
+    # A 2D grid uses the horizontal component of the source.
+    source <- extract_wkt_node(wkt, "SOURCECRS")
+    if (!is.null(source)) wkt <- source
+    horizontal <- extract_wkt_node(wkt, "PROJCRS")
+    if (is.null(horizontal)) horizontal <- extract_wkt_node(wkt, "GEOGCRS")
+    wkt <- horizontal
+  }
+  if (is.na(info$crs) || !wkt_top_keyword(wkt) %in% c("GEOGCRS", "GEOGCS", "GEODCRS", "PROJCRS", "PROJCS")) {
+    stop("Raster requires a geographic or projected CRS. Assign a CRS or use -srs and -e.")
+  }
+  gt <- info$geotransform
+  if (info$default_geotransform != 0 || length(gt) != 6 || any(!is.finite(gt)) ||
+      gt[2] * gt[6] == gt[3] * gt[5]) stop("Raster requires an invertible affine geotransform.")
+  width <- info$cols[2]
+  height <- info$rows[2]
+  x <- c(0, width, width, 0, 0)
+  y <- c(0, 0, height, height, 0)
+  corners <- cbind(gt[1] + gt[2]*x + gt[3]*y, gt[4] + gt[5]*x + gt[6]*y)
+  # Clip in the raster's planar coordinate space, including 0..360 longitude.
+  list(wkt = wkt, corners = corners, polygon = st_sfc(st_polygon(list(corners))),
+       metadata = list(mode = "raster", raster = basename(path), raster_size = c(width, height),
+                       raster_geotransform = gt))
+}
+
+raster_degree_bounds <- function(frame, projected, geographic) {
+  edges <- lapply(1:4, function(i) {
+    a <- frame$corners[i, ]
+    b <- frame$corners[i+1, ]
+    cbind(seq(a[1], b[1], length.out = 257), seq(a[2], b[2], length.out = 257))
+  })
+  ll <- grid_project(projected, geographic, do.call(rbind, edges))
+  valid <- is.finite(ll[, 1]) & is.finite(ll[, 2])
+  padding <- c(0, 0)
+  if (!all(valid)) {
+    if (!any(valid)) return(c(-180, 90, 180, -90))
+    # Estimate the visible portion of partial disks with an interior mesh.
+    uv <- as.matrix(expand.grid(seq(0, 1, length.out = 33), seq(0, 1, length.out = 33)))
+    basis <- sweep(frame$corners[c(2, 4), ], 2, frame$corners[1, ])
+    inner <- sweep(uv %*% basis, 2, frame$corners[1, ], "+")
+    interior <- grid_project(projected, geographic, inner)
+    ll <- ll[valid, , drop = FALSE]
+    if (nrow(ll) > 1) {
+      jumps <- diff(ll)
+      jumps[, 1] <- (jumps[, 1] + 180) %% 360 - 180
+      padding <- apply(abs(jumps), 2, max)
+    }
+    ll <- rbind(ll, interior[is.finite(interior[, 1]) & is.finite(interior[, 2]), , drop = FALSE])
+  }
+  lon <- ll[, 1] - 360 * cumsum(c(0, round(diff(ll[, 1]) / 360)))
+  lon <- range(lon) + c(-1, 1)*padding[1]
+  lat <- range(ll[, 2]) + c(-1, 1)*padding[2]
+  for (pole in c(-90, 90)) {
+    xy <- grid_project(geographic, projected, cbind(c(0, 90), pole))
+    if (all(is.finite(xy)) && sqrt(sum((xy[1, ] - xy[2, ])^2)) <= 1e-7 &&
+        st_intersects(frame$polygon, st_point(xy[1, ]), sparse = FALSE)[1]) {
+      lon <- c(-180, 180)
+      lat <- c(lat, pole)
+    }
+  }
+  width <- diff(range(lon))
+  west <- (min(lon) + 180) %% 360 - 180
+  east <- west + width
+  if (width >= 360 - 1e-9 || (west < 0 && east > 180) || east > 360) {
+    west <- -180
+    east <- 180
+  }
+  c(west, min(90, max(lat)), east, max(-90, min(lat)))
+}
+
+raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, dy) {
+  bounds <- st_bbox(frame$polygon)
+  extent <- unname(bounds[c("xmin", "ymax", "xmax", "ymin")])
+  frame$snap <- c(0, 0)
+  if (!is_meters && projected) {
+    method <- regmatches(target$wkt, regexpr('METHOD[[]"[^"]+', target$wkt))
+    if (length(method) && grepl("Equidistant Cylindrical|Equirectangular|^METHOD[[]\"Mercator |Pseudo-Mercator", method)) {
+      center <- get_projection_center_lat_lon(target)$lon
+      if (is.null(center)) center <- 0
+      ref <- grid_project(geographic, target, cbind(c(center, center+1), 0))
+      step <- ref[2, 1] - ref[1, 1]
+      if (!is.finite(step) || step == 0) stop("Cannot determine the raster longitude scale.")
+      x0 <- ref[1, 1]
+      frame$cylinder <- list(center = center, x0 = x0, step = step)
+      lon <- center + (frame$corners[, 1] - x0) / step
+      y <- frame$corners[, 2]
+      if (!grepl("Mercator", method)) {
+        poles <- grid_project(geographic, target, cbind(center, c(-90, 90)))
+        y <- pmax(min(poles[, 2]), pmin(max(poles[, 2]), y))
+      }
+      lat <- grid_project(target, geographic, cbind(x0, y))[, 2]
+      if (!all(is.finite(lat))) stop("Cannot determine the raster latitude range.")
+      extent <- c(min(lon), max(lat), max(lon), min(lat))
+    } else {
+      extent <- raster_degree_bounds(frame, target, geographic)
+    }
+  }
+  if (!is_meters && (!projected || !is.null(frame$cylinder))) {
+    # Limit the grid before estimating its size or sampling parallels.
+    if (extent[1] >= 360 - 1e-9) stop("No usable raster longitude range at or below 360 degrees.")
+    gt <- frame$metadata$raster_geotransform
+    half <- abs(extent[3:4] - extent[1:2]) / (2*frame$metadata$raster_size)
+    # Check all four original edges before clipping, including on coarse grids.
+    rounded_globe <- gt[3] == 0 && gt[5] == 0 &&
+      all(abs(extent - c(0, 90, 360, -90)) <= rep(half, 2))
+    if (extent[3] > 360 + 1e-9 && !rounded_globe) {
+      last <- floor(extent[3] / dx + 1e-9) * dx
+      parallel <- ceiling(max(-90, extent[4]) / dy - 1e-9) <= floor(min(90, extent[2]) / dy + 1e-9)
+      if (parallel || last > 360 + 1e-9) {
+        message("WARNING: Raster extends beyond 360 degrees longitude. ",
+                "No grid will be generated beyond 360 degrees.")
+      }
+    }
+    extent[3] <- min(extent[3], 360)
+    if (gt[3] == 0 && gt[5] == 0) {
+      half <- abs(extent[3:4] - extent[1:2]) / (2*frame$metadata$raster_size)
+      for (left in c(-180, 0)) {
+        if (all(abs(extent[c(1, 3)] - c(left, left+360)) <= half[1])) {
+          extent[c(1, 3)] <- c(left, left+360)
+          frame$snap[1] <- abs(gt[2])/2
+        }
+      }
+      if (all(abs(extent[c(2, 4)] - c(90, -90)) <= half[2])) {
+        extent[c(2, 4)] <- c(90, -90)
+        frame$snap[2] <- abs(gt[6])/2
+      }
+    }
+    if (extent[3]-extent[1] > 360) {
+      left <- if (extent[1]+extent[3] >= 180) 0 else -180
+      extent[c(1, 3)] <- c(left, left+360)
+    }
+  }
+  if (!is_meters) {
+    extent[2] <- min(90, extent[2])
+    extent[4] <- max(-90, extent[4])
+  }
+  frame$extent <- extent
+  frame
+}
+
+normalize_raster_longitudes <- function(grid) {
+  # Only change attributes. The geometry stays on the original raster sheet.
+  lon <- grid$lon
+  changed <- which(abs(lon) > 180)
+  if (!length(changed)) return(grid)
+  high <- which(lon >= 360)
+  low <- which(lon < -180)
+  lon[high] <- lon[high] %% 360
+  lon[low] <- (lon[low] + 180) %% 360 - 180
+  grid$lon <- lon
+  signed <- ifelse(lon > 180, lon - 360, lon)
+  grid$lon_180[changed] <- vapply(signed[changed], lon_180_label, character(1))
+  grid
+}
+
+project_raster_line <- function(line, src, dst, cylinder) {
+  coords <- unclass(line)
+  if (!is.null(cylinder)) {
+    xy <- grid_project(src, dst, cbind(cylinder$center, coords[, 2]))
+    xy[, 1] <- cylinder$x0 + (coords[, 1]-cylinder$center) * cylinder$step
+    if (!all(is.finite(xy))) stop("Cannot project the raster grid in this latitude range.")
+    return(list(st_linestring(xy)))
+  }
+  xy <- grid_project(src, dst, coords)
+  i <- seq_len(nrow(coords) - 1L)
+  mid <- (coords[i, , drop = FALSE] + coords[i+1, , drop = FALSE]) / 2
+  mid <- grid_project(src, dst, mid)
+  # Split at invalid vertices and projection seams before clipping.
+  left <- sqrt(rowSums((mid - xy[i, , drop = FALSE])^2))
+  right <- sqrt(rowSums((mid - xy[i+1, , drop = FALSE])^2))
+  ok <- is.finite(left) & is.finite(right) & pmax(left, right) <= 10 * pmin(left, right) + 1e-8
+  starts <- which(ok & !c(FALSE, head(ok, -1)))
+  ends <- which(ok & !c(tail(ok, -1), FALSE)) + 1L
+  lapply(seq_along(starts), function(k) st_linestring(xy[starts[k]:ends[k], , drop = FALSE]))
+}
+
+project_grid_lines <- function(grid, target, cylinder = NULL) {
+  runs <- lapply(st_geometry(grid), project_raster_line, src = st_crs(grid), dst = target, cylinder = cylinder)
+  grid <- grid[rep(seq_along(runs), lengths(runs)), , drop = FALSE]
+  if (!nrow(grid)) stop("No grid line could be projected. Try a smaller -g interval.")
+  st_geometry(grid) <- st_sfc(do.call(c, runs), crs = target)
+  grid
+}
+
+clip_raster_grid <- function(grid, frame, target) {
+  if (st_crs(grid) != target) grid <- project_grid_lines(grid, target, frame$cylinder)
+  # Use planar GEOS even for geographic rasters. Keep coincident edges intact.
+  bounds <- st_bbox(frame$polygon)
+  tolerance <- pmax(frame$snap, 1e-12 * pmax(1, abs(bounds[1:2]), abs(bounds[3:4])))
+  snap_line <- function(line) {
+    for (axis in 1:2) {
+      lo <- bounds[axis]
+      hi <- bounds[axis+2]
+      v <- line[, axis]
+      line[v < lo & v >= lo-tolerance[axis], axis] <- lo
+      line[v > hi & v <= hi+tolerance[axis], axis] <- hi
+    }
+    line
+  }
+  st_geometry(grid) <- st_sfc(lapply(st_geometry(grid), snap_line))
+  grid <- st_set_crs(grid, NA)
+  inside <- st_covered_by(grid, frame$polygon, sparse = FALSE)[, 1]
+  pieces <- suppressWarnings(st_intersection(grid[!inside, ], frame$polygon))
+  pieces <- pieces[st_dimension(pieces) == 1, ]
+  if (nrow(pieces)) {
+    if (inherits(st_geometry(pieces), "sfc_GEOMETRY") ||
+        inherits(st_geometry(pieces), "sfc_GEOMETRYCOLLECTION")) {
+      pieces <- st_collection_extract(pieces, "LINESTRING", warn = FALSE)
+    }
+    multi <- st_cast(st_geometry(pieces), "MULTILINESTRING")
+    # Mixed merge results must be multipart before sf splits them into rows.
+    st_geometry(pieces) <- st_cast(st_line_merge(multi), "MULTILINESTRING")
+    pieces <- st_cast(pieces, "LINESTRING", warn = FALSE)
+  }
+  out <- rbind(grid[inside, ], pieces)
+  if (!nrow(out)) stop("No grid line falls inside the raster. Try a smaller -g interval.")
+  st_set_crs(out[order(out$row_no), ], target)
+}
+
 main <- function() {
 opts <- parse_args(args)
 
@@ -1513,8 +1744,26 @@ out_info  <- resolve_output_format(
   get_optional(opts, "format", NULL)
 )
 output    <- out_info$outfile
+frame <- NULL
+if (!is.null(opts[["raster"]])) {
+  if (!is.null(proj_crs) || any(c("lon-min", "lon-max", "lat-min", "lat-max") %in% names(opts))) {
+    stop("--raster supplies both CRS and extent. Use either --raster or -srs with optional -e.")
+  }
+  if (!is.null(opts[["input-mesh"]]) || identical(out_info$format, "ply")) {
+    stop("--raster requires GeoPackage or SpatiaLite output and conflicts with --input-mesh.")
+  }
+  if (any(c("lat-orig", "lat-sp", "lat-sp2") %in% names(opts))) {
+    stop("Choose either --raster or -srs with projection overrides.")
+  }
+  if (identical(normalizePath(opts[["raster"]], mustWork = FALSE), normalizePath(output, mustWork = FALSE))) {
+    stop("Choose an output path different from the input raster.")
+  }
+  frame <- read_raster_frame(opts[["raster"]])
+  proj_crs <- frame$wkt
+  cat(sprintf("Reference raster: %s\n", opts[["raster"]]))
+}
 if (!identical(out_info$format, "ply") && (is.null(proj_crs) || !nzchar(trimws(proj_crs)))) {
-  stop("-s/-srs/--srs is required for 2D output (GeoPackage/SpatiaLite); specify a CRS code, PROJ/WKT string, or .wkt/.prj file (e.g. -srs IAU_2015:30100 for Moon).")
+  stop("-s/-srs/--srs is required for 2D output unless using --raster. Specify a CRS code, PROJ/WKT string, or .wkt/.prj file (e.g. -srs IAU_2015:30100 for Moon).")
 }
 is_gpkg   <- out_info$is_gpkg
 layer     <- get_optional(opts, "layer", NULL)
@@ -1618,8 +1867,17 @@ if (identical(out_info$format, "ply")) {
 
 geo_crs <- infer_geo_crs_from_srs(proj_crs)
 crs_geo  <- st_crs(geo_crs)
+west_positive <- grepl('AXIS[[]"[^"]+",[[:space:]]*west', crs_geo$wkt)
 crs_proj <- st_crs(proj_crs)
 projected <- !is_geographic_input(proj_crs)
+if (!is.null(frame)) {
+  frame <- raster_bounds(frame, crs_proj, crs_geo, is_meters, projected, mer_step, par_step)
+  lon_min <- frame$extent[1]
+  lat_max <- frame$extent[2]
+  lon_max <- frame$extent[3]
+  lat_min <- frame$extent[4]
+  if (lon_min >= lon_max || lat_min >= lat_max) stop("Raster has no usable coordinate extent.")
+}
 if ((!is.null(lat_orig) || !is.null(lat_sp) || !is.null(lat_sp2)) && !projected) {
   stop("--lat-orig/--lat-sp/--lat-sp2 require a projected target CRS.")
 }
@@ -1633,7 +1891,7 @@ qview <- isTRUE(get_optional(opts, "qview", FALSE))
 if (is_meters) {
   check_meters_units(crs_proj, projected)
   extent_keys <- c("lon-min", "lat-max", "lon-max", "lat-min")
-  if (any(vapply(extent_keys, function(k) is.null(opts[[k]]), logical(1)))) {
+  if (is.null(frame) && any(vapply(extent_keys, function(k) is.null(opts[[k]]), logical(1)))) {
     stop("-u meters requires -e/--extent in projected CRS meters (ulx uly lrx lry).")
   }
   if (lon_min >= lon_max) stop(sprintf("extent requires ulx < lrx (got ulx=%s, lrx=%s).", lon_min, lon_max))
@@ -1642,24 +1900,30 @@ if (is_meters) {
 method <- regmatches(crs_proj$wkt, regexpr('METHOD\\["[^"]+', crs_proj$wkt))
 limited <- length(method) > 0L && grepl("stereographic|orthographic|gnomonic|vertical perspective|azimuthal equidistant", method, ignore.case = TRUE)
 global_like <- lon_min <= -170 && lon_max >= 170 && lat_min <= -80 && lat_max >= 80
-if (!is_meters && projected && limited && global_like) {
+if (is.null(frame) && !is_meters && projected && limited && global_like) {
   if (!skip) stop("Projected CRS with near-global extent detected. Restrict -e or use -skipf/--skipfailures, optionally with -p/--partial-reprojection.")
   message("WARNING: near-global extent in a limited-domain projection; some features may be missing.")
 }
 if (!isTRUE(opts[["dry-run"]])) confirm_output_size(
   is_meters, lon_min, lon_max, lat_min, lat_max, mer_step, par_step, vstep_lon, vstep_lat,
   isTRUE(get_optional(opts, "no-duplicate-endpoint", FALSE)),
-  isTRUE(get_optional(opts, "yes", FALSE))
+  isTRUE(get_optional(opts, "yes", FALSE)), raster = !is.null(frame)
 )
 term_width <- terminal_width()
 center <- if (projected) get_projection_center_lat_lon(crs_proj) else list(lat = NULL, lon = NULL)
 if (projected && is.null(center$lon)) center$lon <- 0
+if (projected && is.null(center$lat) && length(method) && grepl("Pseudo-Mercator|Mercator [(]variant A", method)) center$lat <- 0
+if (is.null(center$lat) && length(method) && grepl("Polar Stereographic", method, fixed = TRUE)) {
+  # The hemisphere of the standard parallel determines the projection pole.
+  parallel <- extract_wkt_parameters(crs_proj$wkt)$latitudeofstandardparallel
+  if (!is.null(parallel) && parallel != 0) center$lat <- sign(parallel) * 90
+}
 
 outdir <- dirname(output)
 if (isTRUE(opts[["dry-run"]])) {
   est <- estimate_grid(is_meters, lon_min, lon_max, lat_min, lat_max,
                        mer_step, par_step, vstep_lon, vstep_lat,
-                       isTRUE(opts[["no-duplicate-endpoint"]]))
+                       isTRUE(opts[["no-duplicate-endpoint"]]), raster = !is.null(frame))
   if (est$lines == 0) stop("No grid line falls inside the extent.")
   cat(sprintf("Dry run: %s\n", output))
   cat(sprintf("Format: %s; units: %s\n", if (is_gpkg) "gpkg" else "spatialite", units))
@@ -1704,6 +1968,7 @@ finish_output <- function() {
       override_lat_orig = lat_orig, override_lat_sp = lat_sp, override_lat_sp2 = lat_sp2, layer = layer,
       no_duplicate_endpoint = !is_meters && isTRUE(opts[["no-duplicate-endpoint"]])
     )
+    if (!is.null(frame)) record <- c(record, frame$metadata)
     params <- extract_wkt_parameters(crs_proj$wkt)
     if (length(params) > 0L) {
       record <- c(record, setNames(params, paste0("crs_parameter_", names(params))))
@@ -1798,6 +2063,7 @@ if (identical(units, "meters")) {
 
   print_separator(term_width)
   cat(sprintf("Meter grid (no reprojection): %s\n\n", authority_label(proj_crs)))
+  if (!is.null(frame)) grid_m <- clip_raster_grid(grid_m, frame, crs_proj)
 
   if (is_gpkg) {
     suppressWarnings(st_write(grid_m, output, layer = layer, delete_layer = TRUE, quiet = TRUE))
@@ -1821,8 +2087,13 @@ if (identical(units, "meters")) {
   return(invisible(NULL))
 }
 
-meridians <- seq_inclusive(lon_min, lon_max, mer_step)
-parallels <- seq_inclusive(lat_min, lat_max, par_step)
+ticks <- if (is.null(frame)) seq_inclusive else meter_ticks
+samples <- if (is.null(frame)) seq_inclusive else meter_samples
+meridians <- ticks(lon_min, lon_max, mer_step)
+parallels <- ticks(lat_min, lat_max, par_step)
+if (!is.null(frame) && !length(meridians) && !length(parallels)) {
+  stop("No grid line falls inside the raster. Try a smaller -g interval.")
+}
 
 if (isTRUE(get_optional(opts, "no-duplicate-endpoint", FALSE))) {
   span <- lon_max - lon_min
@@ -1848,7 +2119,7 @@ for (i in seq_along(parallels)) {
   progress_bar(i, length(parallels), "Processing Latitudes: ")
   lat <- parallels[i]
 
-  lon_samples <- seq_inclusive(lon_min, lon_max, vstep_lon)
+  lon_samples <- samples(lon_min, lon_max, vstep_lon)
   sample_coords <- cbind(lon_samples, rep(lat, length(lon_samples)))
 
   is_collapsed <- FALSE
@@ -1883,7 +2154,7 @@ for (i in seq_along(parallels)) {
     row, lat,
     if (is.null(major_par_step)) NA_character_ else if (is_multiple(lat, major_par_step)) "major" else "minor"
   )
-  line_geoms[[length(line_geoms) + 1L]] <- make_parallel(lat, lon_min, lon_max, vstep_lon)
+  line_geoms[[length(line_geoms) + 1L]] <- st_linestring(sample_coords)
   row <- row + 1L
 }
 cat("\n")
@@ -1891,8 +2162,9 @@ cat("\n")
 for (i in seq_along(meridians)) {
   progress_bar(i, length(meridians), "Processing Longitudes: ")
   lon <- meridians[i]
+  east_lon <- if (west_positive) -lon else lon
 
-  lat_samples <- seq_inclusive(lat_min, lat_max, vstep_lat)
+  lat_samples <- samples(lat_min, lat_max, vstep_lat)
   sample_coords <- cbind(rep(lon, length(lat_samples)), lat_samples)
 
   is_collapsed <- FALSE
@@ -1904,17 +2176,18 @@ for (i in seq_along(meridians)) {
   }
 
   if (projected && is_collapsed && !is.null(collapsed_xy)) {
-    point_rows[[length(point_rows) + 1L]] <- new_meridian_point_row(row, lon, "collapsed")
+    point_rows[[length(point_rows) + 1L]] <- new_meridian_point_row(row, lon, "collapsed", east_lon)
     point_geoms[[length(point_geoms) + 1L]] <- st_point(collapsed_xy)
     row <- row + 1L
     next
   }
 
+  major_lon <- if (abs(lon - 360) < 1e-9) 0 else lon
   line_rows[[length(line_rows) + 1L]] <- new_meridian_line_row(
-    row, lon,
-    if (is.null(major_mer_step)) NA_character_ else if (is_multiple(lon, major_mer_step)) "major" else "minor"
+    row, lon, east_lon = east_lon,
+    if (is.null(major_mer_step)) NA_character_ else if (is_multiple(major_lon, major_mer_step)) "major" else "minor"
   )
-  line_geoms[[length(line_geoms) + 1L]] <- make_meridian(lon, lat_min, lat_max, vstep_lat)
+  line_geoms[[length(line_geoms) + 1L]] <- st_linestring(sample_coords)
   row <- row + 1L
 }
 cat("\n")
@@ -1941,7 +2214,9 @@ if (projected && !is.null(center$lat) && !is.null(center$lon)) {
   if (!is.null(center_xy) && all(is.finite(center_xy))) {
     is_pole <- !is.null(center$lat) && abs(abs(center$lat) - 90) <= 1e-9
     center_lon_val <- if (is_pole) NULL else center$lon
-    point_rows[[length(point_rows) + 1L]] <- new_center_point_row(center$lat, center_lon_val)
+    point_rows[[length(point_rows) + 1L]] <- new_center_point_row(
+      center$lat, center_lon_val, if (west_positive && !is.null(center_lon_val)) -center_lon_val else center_lon_val
+    )
     point_geoms[[length(point_geoms) + 1L]] <- st_point(as.numeric(center_xy))
   }
 }
@@ -1971,12 +2246,27 @@ if (projected) {
     cat(sprintf("Projection parameter overrides: %s\n\n", paste(override_parts, collapse = ", ")))
   }
   show_wkt(crs_proj)
-  grat_out <- reproject_grid(grat_ll, crs_proj, skip, partial)
+  grat_out <- if (!is.null(frame)) {
+    grat_ll
+  } else if (west_positive) {
+    project_grid_lines(grat_ll, crs_proj)
+  } else {
+    reproject_grid(grat_ll, crs_proj, skip, partial)
+  }
 } else {
   cat(sprintf("Export (no reprojection): %s\n\n", authority_label(proj_crs)))
   grat_out <- grat_ll
 }
 
+if (!is.null(frame)) {
+  grat_out <- clip_raster_grid(grat_out, frame, crs_proj)
+  grat_out <- normalize_raster_longitudes(grat_out)
+  if (length(point_geoms)) {
+    keep <- lengths(st_intersects(st_sfc(point_geoms), frame$polygon)) > 0
+    point_geoms <- point_geoms[keep]
+    point_rows <- point_rows[keep]
+  }
+}
 if (is_gpkg) {
   suppressWarnings(st_write(grat_out, output, layer = layer, delete_layer = TRUE, quiet = TRUE))
 } else {
@@ -1992,6 +2282,7 @@ if (length(point_rows) > 0L) {
     do.call(rbind, point_rows),
     geometry = st_sfc(point_geoms, crs = crs_proj)
   )
+  if (!is.null(frame)) point_sf <- normalize_raster_longitudes(point_sf)
   point_count <- nrow(point_sf)
   if (is_gpkg) {
     suppressWarnings(st_write(point_sf, output, layer = point_layer, delete_layer = TRUE, quiet = TRUE))
