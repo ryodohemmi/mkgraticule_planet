@@ -196,6 +196,34 @@ class SharedCLI:
                         self.assertAlmostEqual(top, y, places=5)
                 ds = None
 
+    def test_raster_web_mercator_seams(self):
+        degree = math.radians(1) * 6378137
+        for west, east in [(170, 190), (185, 195), (-190, -170), (0, 360)]:
+            with self.subTest(west=west, east=east):
+                path = self.raster((west*degree, (east-west)*degree/10, 0, 500000, 0, -100000),
+                                   "EPSG:3857")
+                output = self.work / "web.gpkg"
+                self.run_cli("--raster", path, "-g", 5, 2, "-r", 1, 1, output)
+                ds = ogr.Open(str(output))
+                grid = ds.GetLayerByName("grid")
+                meridians = sorted((f.GetGeometryRef().GetEnvelope(), f["lon"])
+                                   for f in grid if f["lon"] is not None)
+                expected = range(west, east+1, 5)
+                self.assertEqual(len(meridians), len(expected))
+                for ((lo, hi, bottom, top), lon), x in zip(meridians, expected):
+                    self.assertEqual(lon, x % 360 if x < -180 or x == 360 else x)
+                    self.assertAlmostEqual(lo, x*degree, places=5)
+                    self.assertAlmostEqual(hi, x*degree, places=5)
+                    self.assertAlmostEqual(bottom, -500000, places=5)
+                    self.assertAlmostEqual(top, 500000, places=5)
+                parallels = [f for f in grid if f["lat"] is not None]
+                self.assertCountEqual([f["lat"] for f in parallels], [-4, -2, 0, 2, 4])
+                for f in parallels:
+                    lo, hi, _, _ = f.GetGeometryRef().GetEnvelope()
+                    self.assertAlmostEqual(lo, west*degree, places=5)
+                    self.assertAlmostEqual(hi, east*degree, places=5)
+                ds = None
+
     def test_raster_iau_axis_order(self):
         for code in (49911, 49912, 49916, 49917, 49921, 49922, 49951, 49952, 49966, 49967):
             with self.subTest(code=code):
@@ -354,6 +382,52 @@ class SharedCLI:
         arcs = [f.GetGeometryRef().Length() for f in grid if f["lat"] == 84]
         self.assertEqual(len(arcs), 4)
         self.assertAlmostEqual(min(arcs), max(arcs), delta=1e-5)
+
+    def test_raster_northing_first_polar_axes(self):
+        for code, x0, y0, hemisphere, first_lon in [
+            (32661, 2000000, 2000000, 1, 50),
+            (32761, 2000000, 2000000, -1, 20),
+            (5482, 5000000, 1000000, -1, -160),
+        ]:
+            with self.subTest(code=code):
+                path = self.work / "ups.vrt"
+                ds = gdal.GetDriverByName("VRT").Create(str(path), 100, 100, 1)
+                crs = osr.SpatialReference()
+                crs.ImportFromEPSG(code)
+                ds.SetSpatialRef(crs)
+                ds.SetGeoTransform((x0+100000, 8000, 0, y0+500000, 0, -6000))
+                ds = None
+                output = self.work / "ups.gpkg"
+                self.run_cli("--raster", path, "-g", 10, 1, "-r", 1, 0.5, output)
+                ds = ogr.Open(str(output))
+                grid = ds.GetLayerByName("grid")
+                meridians = [f for f in grid if f["lon"] is not None]
+                self.assertCountEqual([f["lon"] for f in meridians], range(first_lon, first_lon+120, 10))
+                for f in meridians:
+                    angle = math.radians(f["lon"])
+                    for x, y in f.GetGeometryRef().GetPoints():
+                        self.assertAlmostEqual((x-x0)*math.cos(angle) + hemisphere*(y-y0)*math.sin(angle),
+                                               0, places=5)
+                parallels = [f for f in grid if f["lat"] is not None]
+                self.assertCountEqual([f["lat"] for f in parallels], [hemisphere*i for i in range(81, 90)])
+                # Clipped endpoints can lie on chords between sampled vertices.
+                arc = next(f for f in parallels if f["lat"] == hemisphere*85)
+                radii = [math.hypot(x-x0, y-y0) for x, y in arc.GetGeometryRef().GetPoints()[1:-1]]
+                self.assertTrue(radii)
+                for radius in radii:
+                    self.assertAlmostEqual(radius, 555457.391, delta=0.001)
+                ds = None
+
+    def test_south_polar_false_origin(self):
+        output = self.work / "polar.gpkg"
+        self.run_cli("-srs", "EPSG:5482", "-e", -180, -60, 180, -90, "-g", 30, 2, "-r", 1, 1, output)
+        ds = ogr.Open(str(output))
+        points = list(ds.GetLayerByName("point"))
+        self.assertCountEqual([f["point_role"] for f in points], ["collapsed", "center"])
+        for f in points:
+            x, y = f.GetGeometryRef().GetPoint_2D()
+            self.assertAlmostEqual(x, 5000000, places=5)
+            self.assertAlmostEqual(y, 1000000, places=5)
 
     def test_polar_projection_center(self):
         for crs, pole in [("EPSG:3031", -90), ("EPSG:3413", 90)]:

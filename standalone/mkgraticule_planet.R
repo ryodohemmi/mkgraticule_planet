@@ -819,7 +819,9 @@ get_projection_center_lat_lon <- function(crs_obj) {
 # Request authority order explicitly and keep grid coordinates in x/y order.
 latitude_first <- function(crs) {
   axes <- regmatches(crs$wkt, gregexpr('AXIS[[]"[^"]+",[[:space:]]*[a-z]+', crs$wkt))[[1]]
-  length(axes) >= 2 && grepl("north$", axes[1]) && grepl("(east|west)$", axes[2])
+  # At a pole both axes can point north or both can point south.
+  length(axes) >= 2 && ((grepl("north$", axes[1]) && grepl("(east|west)$", axes[2])) ||
+                        (grepl('"northing', axes[1]) && grepl('"easting', axes[2])))
 }
 
 grid_project <- function(src, dst, coords) {
@@ -1592,7 +1594,7 @@ raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, d
   frame$snap <- c(0, 0)
   if (!is_meters && projected) {
     method <- regmatches(target$wkt, regexpr('METHOD[[]"[^"]+', target$wkt))
-    if (length(method) && grepl("Equidistant Cylindrical|Equirectangular|^METHOD[[]\"Mercator |Pseudo-Mercator", method)) {
+    if (length(method) && grepl("Equidistant Cylindrical|Equirectangular|^METHOD[[]\"Mercator |Pseudo[ -]Mercator", method)) {
       center <- get_projection_center_lat_lon(target)$lon
       if (is.null(center)) center <- 0
       ref <- grid_project(geographic, target, cbind(c(center, center+1), 0))
@@ -1912,7 +1914,7 @@ if (!isTRUE(opts[["dry-run"]])) confirm_output_size(
 term_width <- terminal_width()
 center <- if (projected) get_projection_center_lat_lon(crs_proj) else list(lat = NULL, lon = NULL)
 if (projected && is.null(center$lon)) center$lon <- 0
-if (projected && is.null(center$lat) && length(method) && grepl("Pseudo-Mercator|Mercator [(]variant A", method)) center$lat <- 0
+if (projected && is.null(center$lat) && length(method) && grepl("Pseudo[ -]Mercator|Mercator [(]variant A", method)) center$lat <- 0
 if (is.null(center$lat) && length(method) && grepl("Polar Stereographic", method, fixed = TRUE)) {
   # The hemisphere of the standard parallel determines the projection pole.
   parallel <- extract_wkt_parameters(crs_proj$wkt)$latitudeofstandardparallel
