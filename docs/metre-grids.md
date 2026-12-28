@@ -7,8 +7,8 @@ By default, `-g`, `-r`, `-m` and `-e` are in degrees. With `-u meters` (default:
 
 ## Rules
 
-- Requires a projected `-srs` whose linear unit is the metre; otherwise the command stops with an error before touching any existing output file.
-- `-e` is required and is given in projected metres (`xmin ymax xmax ymin`).
+- Requires a projected CRS with metre units.
+- Supply `-e` in projected metres (`xmin ymax xmax ymin`) or use a [reference raster](usage.md#raster-grids) for both CRS and footprint.
 - Grid lines are placed at integer multiples of the step (anchored at 0) and span the extent. For example, with `-g 250000 250000` and an extent of ±600 000 m, lines are drawn at −500 000, −250 000, 0, 250 000 and 500 000 m in each direction.
 - Defaults are `-g 5000 5000` and `-r 100 100` (metres). Lines are sampled at the `-r` spacing. Keep `10 <= res <= step/2`; smaller values, or an estimated output above 100 MB, trigger the [output size check](cli-reference.md#output-size-check).
 - `-m` works as in degree mode: lines at multiples of the major interval get `grid_type = major`, the others `minor`. The major interval must be a natural-number multiple of the grid step.
@@ -59,5 +59,5 @@ This writes 11 horizontal and 11 vertical lines (every 100 km from −500 km to 
 | ------------------ | ----- |
 | `-u meters requires a projected target CRS` | `-srs` is a geographic CRS (degrees). Use a projected CRS or omit `-u`. |
 | `... linear unit is the metre` | The projected CRS uses another unit (for example feet). |
-| `-u meters requires -e/--extent ...` | `-e` was not given. The default degree extent is meaningless in metres. |
+| `-u meters requires -e/--extent ...` | Provide a projected extent or use `--raster`. |
 | `-u meters is not supported with PLY output.` | Combined with `-f ply` or a `.ply` output file. |

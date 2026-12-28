@@ -32,6 +32,32 @@ class V2Tests(unittest.TestCase):
                                 b"BODY401_RADII = ( 3d0, 2, 1 )\r\n"
                                 b"X = (10 @1972-JAN-1)\r\nx = 'Can''t //'\r\n")
 
+    def test_raster_api(self):
+        raster = self.directory / "rotated.tif"
+        ds = gdal.GetDriverByName("GTiff").Create(str(raster), 10, 10, 1)
+        ds.SetGeoTransform((0, 1, 1, 10, 1, -1))
+        crs = osr.SpatialReference()
+        crs.SetFromUserInput("IAU_2015:30100")
+        ds.SetSpatialRef(crs)
+        ds = None
+        output = self.directory / "grid.gpkg"
+        for conflict in (dict(srs="EPSG:4326"), dict(extent=(0, 90, 360, -90)),
+                         dict(kernel_generic=True, body="MOON"), dict(input_mesh="test.obj")):
+            with self.assertRaisesRegex(ValueError, "--raster"):
+                mkgraticule(output, raster=raster, **conflict)
+        plan = mkgraticule(output, raster=raster, dry_run=True)
+        self.assertEqual(plan.metadata["extent"], "0 20 20 0")
+        self.assertFalse(output.exists())
+        with patch.object(_cli, "_show_quick_view") as view:
+            result = mkgraticule(output, raster=raster, qview=True)
+            view.assert_called_once()
+        self.assertEqual(result.feature_counts["lines"], 6)
+        ds = ogr.Open(str(output))
+        self.assertAlmostEqual(ds.GetLayer(0).GetSpatialRef().GetSemiMajor(), 1737400)
+        for feature in ds.GetLayer(0):
+            for x, y in feature.GetGeometryRef().GetPoints():
+                self.assertLessEqual(abs(x-10) + abs(y-10), 10.000001)
+
     def test_ply_ascii_matches_previous_writer(self):
         # Near-pole wrapped line, then a line with leading and internal misses.
         points = np.array([

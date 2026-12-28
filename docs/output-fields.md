@@ -16,6 +16,12 @@
 | lon_360w   | longitude label (0° … 360°W) |
 | grid_type  | `"major"` / `"minor"` when `--major` is used (otherwise NULL) |
 
+For [raster degree grids](usage.md#raster-grids), a meridian at 360° has
+`lon=0`. Longitudes below −180° are wrapped into the signed range in the
+attributes. The geometry retains the raster coordinates up to 360°.
+For example, a meridian at 350° has `lon=350`, `lon_180=-10°` and
+`lon_360=350°`.
+
 ## Metre grid layer (`-u meters`)
 
 | Field      | Description |

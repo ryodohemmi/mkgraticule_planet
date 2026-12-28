@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from osgeo import ogr, osr
+from osgeo import gdal, ogr, osr
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -45,6 +45,497 @@ class SharedCLI:
     def grid(self, output, *extra, success=True):
         return self.run_cli("-g", 5, 5, "-r", 1, 1, "-e", 0, 10, 10, 0,
                             "-srs", "IAU_2015:30100", *extra, output, success=success)
+
+    def raster(self, transform, crs="EPSG:4326"):
+        path = self.work / "reference.tif"
+        ds = gdal.GetDriverByName("GTiff").Create(str(path), 10, 10, 1)
+        if transform is not None:
+            ds.SetGeoTransform(transform)
+        if crs:
+            srs = osr.SpatialReference()
+            srs.SetFromUserInput(crs)
+            ds.SetSpatialRef(srs)
+        ds.GetRasterBand(1).SetNoDataValue(0)
+        ds = None
+        return path
+
+    def test_raster_geographic(self):
+        path = self.raster((172, 8, 0, 10, 0, -2))
+        output = self.work / "grid.gpkg"
+        log = self.run_cli("--raster", path, "--dry-run", output)
+        self.assertIn("reference.tif", log)
+        self.assertIn("Extent (xmin ymax xmax ymin): 172", log)
+        self.assertFalse(output.exists())
+        log = self.run_cli("-raster", path, "-g", 10, 10, "-r", 3, 3, "-m", 20, 20, "-meta", output)
+        self.assertEqual(self.assert_counts(output, log), (11, 0))
+        with closing(sqlite3.connect(output)) as con:
+            record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
+        self.assertEqual(record["raster"], path.name)
+        self.assertEqual(record["mode"], "raster")
+        self.assertEqual(record["extent"], "172 10 252 -10")
+        ds = ogr.Open(str(output))
+        layer = ds.GetLayerByName("grid")
+        self.assertEqual(layer.GetExtent(), (172, 252, -10, 10))
+        self.assertEqual(layer.GetSpatialRef().GetAuthorityCode(None), "4326")
+        self.assertEqual([f["lon"] for f in layer if f["lon"] is not None], list(range(180, 251, 10)))
+
+    def test_raster_geographic_limits(self):
+        for xmin, west in ((-181, -180), (-1, 0)):
+            path = self.raster((xmin, 36.2, 0, 91, 0, -18.2))
+            output = self.work / "world.gpkg"
+            self.run_cli("--raster", path, "-g", 30, 30, "-r", 5, 5, output)
+            ds = ogr.Open(str(output))
+            layer = ds.GetLayerByName("grid")
+            self.assertEqual(layer.GetExtent(), (west, west + 360, -90, 90))
+            self.assertEqual(layer.GetFeatureCount(), 20)
+            ds = None
+
+    def test_raster_continuous_longitude(self):
+        for west, east in [(-190, -170), (-10, 190)]:
+            path = self.raster((west, (east-west)/10, 0, 10, 0, -2))
+            output = self.work / "crossing.gpkg"
+            log = self.run_cli("-raster", path, "-g", 10, 10, output)
+            self.assertNotIn("Raster extends beyond 360", log)
+            ds = ogr.Open(str(output))
+            layer = ds.GetLayerByName("grid")
+            self.assertEqual(layer.GetExtent(), (west, east, -10, 10))
+            self.assertEqual(layer.GetFeatureCount(), (east-west)//10 + 4)
+            for f in layer:
+                if f["lon"] is not None:
+                    x = f.GetGeometryRef().GetX(0)
+                    self.assertEqual(f["lon"], x + 360 if x < -180 else x)
+                    signed = x if abs(x) <= 180 else (x + 180) % 360 - 180
+                    self.assertEqual(f["lon_180"], f"{signed:g}°")
+            ds = None
+
+    def test_raster_longitude_attributes(self):
+        path = self.raster((350, 2, 0, 10, 0, -2))
+        expected = {
+            350: (350, "-10°", "350°", "10°W"),
+            355: (355, "-5°", "355°", "5°W"),
+            360: (0, "0°", "0°", "0°"),
+        }
+        for suffix in ("gpkg", "sqlite"):
+            output = self.work / f"wrapped.{suffix}"
+            log = self.run_cli("--raster", path, "-g", 5, 5, output)
+            self.assertEqual(log.count("WARNING: Raster extends beyond 360"), 1)
+            ds = ogr.Open(str(output))
+            grid = ds.GetLayerByName("grid")
+            self.assertEqual(grid.GetExtent(), (350, 360, -10, 10))
+            self.assertEqual(grid.GetFeatureCount(), 8)
+            self.assertEqual({f.GetGeometryRef().GetX(0): (f["lon"], f["lon_180"], f["lon_360"], f["lon_ew"])
+                              for f in grid if f["lon"] is not None}, expected)
+            ds = None
+
+    def test_raster_longitude_warning(self):
+        # No longitude beyond 360 is a multiple of 5 in these tiles.
+        # Only the last tile has a parallel that crosses the seam.
+        for east, top, warn in [(360, 1, False), (362, 3, False), (362, 1, True)]:
+            path = self.raster((350, (east-350)/10, 0, top, 0, -0.2))
+            for extra in [("--dry-run",), ()]:
+                log = self.run_cli("--raster", path, "-g", 5, 5, *extra, self.work / "seam.gpkg")
+                self.assertEqual(log.count("WARNING: Raster extends beyond 360"), int(warn))
+
+    def test_raster_longitude_limit(self):
+        output = self.work / "limited.gpkg"
+        for degree, crs in [(1, "EPSG:4326"), (math.radians(1)*1737400, "+proj=eqc +R=1737400 +units=m +type=crs")]:
+            path = self.raster((0, 37*degree, 0, 10*degree, 0, -2*degree), crs)
+            log = self.run_cli("--raster", path, "-g", 10, 10, "-r", 1, 1, output)
+            self.assertEqual(log.count("WARNING: Raster extends beyond 360"), 1)
+            ds = ogr.Open(str(output))
+            grid = ds.GetLayerByName("grid")
+            self.assertEqual(grid.GetFeatureCount(), 40)
+            self.assertAlmostEqual(grid.GetExtent()[0], 0)
+            self.assertAlmostEqual(grid.GetExtent()[1], 360*degree, places=5)
+            ds = None
+        path = self.raster((361, 1, 0, 10, 0, -2))
+        output.write_bytes(b"original")
+        log = self.run_cli("--raster", path, output, success=False)
+        self.assertIn("No usable raster longitude range", log)
+        self.assertEqual(output.read_bytes(), b"original")
+
+    def test_raster_rounded_global_longitude(self):
+        for radius, pixel, excess in [(1737400, 118, 0.00026), (3396190, 463, 230)]:
+            with self.subTest(radius=radius):
+                half = math.pi * radius
+                width = round(2*half / pixel)
+                path = self.work / "world.vrt"
+                ds = gdal.GetDriverByName("VRT").Create(str(path), width, width//2, 1)
+                crs = osr.SpatialReference()
+                crs.SetFromUserInput(f"+proj=eqc +lon_0=180 +R={radius} +units=m +type=crs")
+                ds.SetSpatialRef(crs)
+                ds.SetGeoTransform((-half, (2*half + excess)/width, 0, half/2, 0, -half/(width//2)))
+                ds = None
+                log = self.run_cli("--raster", path, "-g", 30, 30, "--dry-run", self.work / "world.gpkg")
+                self.assertNotIn("Raster extends beyond 360", log)
+                self.assertIn("Estimated lines: 20", log)
+
+    def test_raster_cylindrical_world_and_seams(self):
+        degree = math.radians(1) * 1737400
+        for center, west, trim in [(180, 0, 0), (0, 0, 0), (0, -180, 3), (0, 170, 0)]:
+            with self.subTest(center=center, west=west, trim=trim):
+                width = 20 if west == 170 else 360
+                x = (west-center)*degree + trim
+                y = 90*degree - trim
+                path = self.raster((x, (width*degree-2*trim)/10, 0, y, 0, -2*y/10),
+                                   f"+proj=eqc +lon_0={center} +R=1737400 +units=m +type=crs")
+                output = self.work / "world.gpkg"
+                dx = 10 if width == 20 else 30
+                self.run_cli("-raster", path, "-g", dx, 30, "-r", 1, 1, output)
+                ds = ogr.Open(str(output))
+                grid = ds.GetLayerByName("grid")
+                self.assertEqual(grid.GetFeatureCount(), 8 + width//dx)
+                for feature in grid:
+                    lo, hi, bottom, top = feature.GetGeometryRef().GetEnvelope()
+                    if feature["lat"] is not None:
+                        self.assertAlmostEqual(lo, x, places=5)
+                        self.assertAlmostEqual(hi, x + width*degree - 2*trim, places=5)
+                    else:
+                        self.assertIn(feature["lon"], range(west, west+width+1, dx))
+                        self.assertAlmostEqual(bottom, -y, places=5)
+                        self.assertAlmostEqual(top, y, places=5)
+                ds = None
+
+    def test_raster_web_mercator_seams(self):
+        degree = math.radians(1) * 6378137
+        for west, east in [(170, 190), (185, 195), (-190, -170), (0, 360)]:
+            with self.subTest(west=west, east=east):
+                path = self.raster((west*degree, (east-west)*degree/10, 0, 500000, 0, -100000),
+                                   "EPSG:3857")
+                output = self.work / "web.gpkg"
+                self.run_cli("--raster", path, "-g", 5, 2, "-r", 1, 1, output)
+                ds = ogr.Open(str(output))
+                grid = ds.GetLayerByName("grid")
+                meridians = sorted((f.GetGeometryRef().GetEnvelope(), f["lon"])
+                                   for f in grid if f["lon"] is not None)
+                expected = range(west, east+1, 5)
+                self.assertEqual(len(meridians), len(expected))
+                for ((lo, hi, bottom, top), lon), x in zip(meridians, expected):
+                    self.assertEqual(lon, x % 360 if x < -180 or x == 360 else x)
+                    self.assertAlmostEqual(lo, x*degree, places=5)
+                    self.assertAlmostEqual(hi, x*degree, places=5)
+                    self.assertAlmostEqual(bottom, -500000, places=5)
+                    self.assertAlmostEqual(top, 500000, places=5)
+                parallels = [f for f in grid if f["lat"] is not None]
+                self.assertCountEqual([f["lat"] for f in parallels], [-4, -2, 0, 2, 4])
+                for f in parallels:
+                    lo, hi, _, _ = f.GetGeometryRef().GetEnvelope()
+                    self.assertAlmostEqual(lo, west*degree, places=5)
+                    self.assertAlmostEqual(hi, east*degree, places=5)
+                ds = None
+
+    def test_raster_iau_axis_order(self):
+        for code in (49911, 49912, 49916, 49917, 49921, 49922, 49951, 49952, 49966, 49967):
+            with self.subTest(code=code):
+                crs = osr.SpatialReference()
+                crs.SetFromUserInput(f"IAU_2015:{code}")
+                path = self.work / "mars.vrt"
+                ds = gdal.GetDriverByName("VRT").Create(str(path), 10, 10, 1)
+                ds.SetSpatialRef(crs)
+                ds.SetGeoTransform((300000, 25000, 0, 700000, 0, -40000))
+                ds = None
+                output = self.work / "mars.gpkg"
+                self.run_cli("-raster", path, "-g", 1, 1, output)
+                ds = ogr.Open(str(output))
+                grid = ds.GetLayerByName("grid")
+                self.assertGreater(grid.GetFeatureCount(), 2)
+                if code in (49911, 49912):
+                    self.assertIn(7, [f["lon"] for f in grid])
+                for f in grid:
+                    xmin, xmax, ymin, ymax = f.GetGeometryRef().GetEnvelope()
+                    if f["lon"] is not None:
+                        self.assertGreater(ymax-ymin, xmax-xmin)
+                        if code in (49911, 49912) and f["lon"] == 7:
+                            self.assertAlmostEqual(xmin, math.radians(7)*3396190, places=4)
+                            self.assertEqual(f["lon_ew"], "7°W" if code == 49911 else "7°E")
+                    else:
+                        self.assertGreater(xmax-xmin, ymax-ymin)
+                ds = None
+
+    def test_iau_westing_explicit_crs(self):
+        output = self.work / "west.gpkg"
+        self.run_cli("-srs", "IAU_2015:49911", "-e", 6, 11, 8, 9, "-g", 1, 1, output)
+        ds = ogr.Open(str(output))
+        meridian = next(f for f in ds.GetLayer(0) if f["lon"] == 7)
+        xmin, xmax, ymin, ymax = meridian.GetGeometryRef().GetEnvelope()
+        self.assertAlmostEqual(xmin, math.radians(7)*3396190, places=4)
+        self.assertAlmostEqual(xmin, xmax)
+        self.assertGreater(ymax, ymin)
+        self.assertEqual(meridian["lon_ew"], "7°W")
+
+    def test_raster_horizontal_crs_and_mercator_center(self):
+        for crs, origin in (("EPSG:32654+5773", 500000),
+                            ("+proj=utm +zone=54 +ellps=bessel +towgs84=-148,507,685 +units=m +type=crs", 500000),
+                            ("EPSG:3857", 0)):
+            with self.subTest(crs=crs):
+                path = self.work / "reference.vrt"
+                ref = osr.SpatialReference()
+                ref.SetFromUserInput(crs)
+                ds = gdal.GetDriverByName("VRT").Create(str(path), 10, 10, 1)
+                ds.SetSpatialRef(ref)
+                ds.SetGeoTransform((origin-50000, 10000, 0, 50000, 0, -10000))
+                ds = None
+                output = self.work / "grid.gpkg"
+                log = self.run_cli("--raster", path, "-g", 0.1, 0.1, output)
+                self.assertEqual(self.assert_counts(output, log), (18, 1))
+                ds = ogr.Open(str(output))
+                self.assertEqual(ds.GetLayerByName("grid").GetSpatialRef().GetAxesCount(), 2)
+                ds = None
+
+    def test_raster_pole_at_corner_and_equator_edge(self):
+        for crs, scale in [("IAU_2015:30135", 100000),
+                           ("+proj=eqc +R=1737400 +units=m +type=crs", math.radians(3)*1737400)]:
+            with self.subTest(crs=crs):
+                path = self.raster((0, scale, 0, 10*scale, 0, -scale), crs)
+                output = self.work / "tile.gpkg"
+                self.run_cli("-raster", path, "-g", 30, 30, "-r", 1, 0.1, output)
+                ds = ogr.Open(str(output))
+                grid = ds.GetLayerByName("grid")
+                if crs.startswith("+proj=eqc"):
+                    self.assertEqual(grid.GetFeatureCount(), 4)
+                else:
+                    lines = [f["row_no"] for f in grid]
+                    self.assertGreaterEqual(len(lines), 3)
+                    self.assertEqual(len(set(lines)), len(lines))
+                ds = None
+
+    def test_raster_partial_disk_and_empty_clip(self):
+        path = self.raster((1727400, 2000, 0, 10000, 0, -2000),
+                           "+proj=ortho +lat_0=0 +lon_0=0 +R=1737400 +units=m +type=crs")
+        output = self.work / "limb.gpkg"
+        log = self.run_cli("--raster", path, "-g", 0.1, 0.1, "-r", 0.01, 0.01, "--dry-run", output)
+        self.assertNotIn("Extent (xmin ymax xmax ymin): -180", log)
+        self.assertNotIn("GB (approximate", log)
+        output.write_bytes(b"original")
+        path = self.raster((1734400, 600, 0, 9000, 0, -600),
+                           "+proj=ortho +lat_0=0 +lon_0=0 +R=1737400 +units=m +type=crs")
+        log = self.run_cli("--raster", path, "-g", 7, 7, output, success=False)
+        self.assertIn("smaller -g", log)
+        self.assertNotIn("WinError", log)
+        self.assertEqual(output.read_bytes(), b"original")
+        self.assertFalse(list(self.work.glob(".mkgraticule-*")))
+
+    def test_raster_rotated_meters(self):
+        path = self.raster((0, 100, 100, 1000, 100, -100), "EPSG:3857")
+        output = self.work / "grid.sqlite"
+        log = self.run_cli("--raster", path, "-u", "meters", "-g", 500, 500, output)
+        self.assertEqual(self.assert_counts(output, log, meters=True), (6, 0))
+        ds = ogr.Open(str(output))
+        for feature in ds.GetLayerByName("grid"):
+            points = feature.GetGeometryRef().GetPoints()
+            self.assertGreaterEqual(len(points), 2)
+            for x, y in points:
+                self.assertLessEqual(abs(x-1000) + abs(y-1000), 1000.000001)
+
+    def test_raster_polar_disconnected_parallels(self):
+        # VRT preserves the polar standard parallel in the CRS definition.
+        path = self.work / "south.vrt"
+        ds = gdal.GetDriverByName("VRT").Create(str(path), 100, 100, 1)
+        crs = osr.SpatialReference()
+        crs.SetFromUserInput("+proj=stere +lat_0=-90 +R=1737400 +units=m +type=crs")
+        ds.SetSpatialRef(crs)
+        ds.SetGeoTransform((-300000, 6000, 0, 300000, 0, -6000))
+        ds = None
+        output = self.work / "pole.gpkg"
+        self.run_cli("--raster", path, "-g", 30, 2, "-r", 1, 0.1, output)
+        ds = ogr.Open(str(output))
+        grid = ds.GetLayerByName("grid")
+        for lat, total_m in [(-80, 1515342), (-78, 521689)]:
+            with self.subTest(lat=lat):
+                lengths = [f.GetGeometryRef().Length() for f in grid if f["lat"] == lat]
+                self.assertEqual(len(lengths), 4)
+                self.assertAlmostEqual(sum(lengths), total_m, delta=1)
+        self.assertEqual(grid.GetFeatureCount(), 25)
+        points = ds.GetLayerByName("point")
+        self.assertCountEqual([f["point_role"] for f in points], ["collapsed", "center"])
+
+    def test_raster_mollweide_seam(self):
+        path = self.raster((-5000000, 1000000, 0, 2500000, 0, -500000),
+                           "+proj=moll +lon_0=180 +R=1737400 +units=m +type=crs")
+        output = self.work / "moll.gpkg"
+        self.run_cli("--raster", path, "-g", 30, 30, "-r", 5, 5, output)
+        ds = ogr.Open(str(output))
+        grid = ds.GetLayerByName("grid")
+        equator = [f.GetGeometryRef().GetPoints() for f in grid if f["lat"] == 0]
+        self.assertTrue(equator)
+        self.assertGreater(sum(abs(line[-1][0] - line[0][0]) for line in equator), 9000000)
+        for line in equator:
+            self.assertLess(max(abs(a[0] - b[0]) for a, b in zip(line, line[1:])), 150000)
+
+    def test_raster_excludes_projection_center(self):
+        path = self.raster((100000, 10000, 0, 50000, 0, -10000), "EPSG:3857")
+        output = self.work / "offset.gpkg"
+        log = self.run_cli("--raster", path, "-g", 0.1, 0.1, output)
+        lines, points = self.assert_counts(output, log)
+        self.assertGreater(lines, 0)
+        self.assertEqual(points, 0)
+
+    def test_raster_polar(self):
+        path = self.raster((-500000, 100000, 0, 500000, 0, -100000), "EPSG:3413")
+        output = self.work / "polar.gpkg"
+        log = self.run_cli("-raster", path, "-g", 45, 2, "-r", 2, 0.5, "-nde", output)
+        self.assertGreater(self.assert_counts(output, log)[1], 0)
+        ds = ogr.Open(str(output))
+        grid = ds.GetLayerByName("grid")
+        self.assertEqual(sorted(f["lon"] for f in grid if f["lon"] is not None), list(range(-180, 180, 45)))
+        self.assertLessEqual(max(map(abs, grid.GetExtent())), 500000.001)
+        arcs = [f.GetGeometryRef().Length() for f in grid if f["lat"] == 84]
+        self.assertEqual(len(arcs), 4)
+        self.assertAlmostEqual(min(arcs), max(arcs), delta=1e-5)
+
+    def test_raster_northing_first_polar_axes(self):
+        for code, x0, y0, hemisphere, first_lon in [
+            (32661, 2000000, 2000000, 1, 50),
+            (32761, 2000000, 2000000, -1, 20),
+            (5482, 5000000, 1000000, -1, -160),
+        ]:
+            with self.subTest(code=code):
+                path = self.work / "ups.vrt"
+                ds = gdal.GetDriverByName("VRT").Create(str(path), 100, 100, 1)
+                crs = osr.SpatialReference()
+                crs.ImportFromEPSG(code)
+                ds.SetSpatialRef(crs)
+                ds.SetGeoTransform((x0+100000, 8000, 0, y0+500000, 0, -6000))
+                ds = None
+                output = self.work / "ups.gpkg"
+                self.run_cli("--raster", path, "-g", 10, 1, "-r", 1, 0.5, output)
+                ds = ogr.Open(str(output))
+                grid = ds.GetLayerByName("grid")
+                meridians = [f for f in grid if f["lon"] is not None]
+                self.assertCountEqual([f["lon"] for f in meridians], range(first_lon, first_lon+120, 10))
+                for f in meridians:
+                    angle = math.radians(f["lon"])
+                    for x, y in f.GetGeometryRef().GetPoints():
+                        self.assertAlmostEqual((x-x0)*math.cos(angle) + hemisphere*(y-y0)*math.sin(angle),
+                                               0, places=5)
+                parallels = [f for f in grid if f["lat"] is not None]
+                self.assertCountEqual([f["lat"] for f in parallels], [hemisphere*i for i in range(81, 90)])
+                # Clipped endpoints can lie on chords between sampled vertices.
+                arc = next(f for f in parallels if f["lat"] == hemisphere*85)
+                radii = [math.hypot(x-x0, y-y0) for x, y in arc.GetGeometryRef().GetPoints()[1:-1]]
+                self.assertTrue(radii)
+                for radius in radii:
+                    self.assertAlmostEqual(radius, 555457.391, delta=0.001)
+                ds = None
+
+    def test_south_polar_false_origin(self):
+        output = self.work / "polar.gpkg"
+        self.run_cli("-srs", "EPSG:5482", "-e", -180, -60, 180, -90, "-g", 30, 2, "-r", 1, 1, output)
+        ds = ogr.Open(str(output))
+        points = list(ds.GetLayerByName("point"))
+        self.assertCountEqual([f["point_role"] for f in points], ["collapsed", "center"])
+        for f in points:
+            x, y = f.GetGeometryRef().GetPoint_2D()
+            self.assertAlmostEqual(x, 5000000, places=5)
+            self.assertAlmostEqual(y, 1000000, places=5)
+
+    def test_polar_projection_center(self):
+        for crs, pole in [("EPSG:3031", -90), ("EPSG:3413", 90)]:
+            for raster in (False, True):
+                with self.subTest(crs=crs, raster=raster):
+                    if raster:
+                        options = ["--raster", self.raster((-500000, 100000, 0, 500000, 0, -100000), crs)]
+                    else:
+                        options = ["-srs", crs, "-e", -180, max(pole, pole*0.8), 180, min(pole, pole*0.8)]
+                    output = self.work / "pole.gpkg"
+                    self.run_cli(*options, "-g", 30, 5, "-r", 1, 1, output)
+                    ds = ogr.Open(str(output))
+                    centers = [f for f in ds.GetLayerByName("point") if f["point_role"] == "center"]
+                    self.assertEqual(len(centers), 1)
+                    self.assertEqual(centers[0]["lat"], pole)
+                    self.assertIsNone(centers[0]["lon"])
+                    self.assertAlmostEqual(math.hypot(*centers[0].GetGeometryRef().GetPoint_2D()), 0, places=5)
+                    ds = None
+
+    def test_major_at_longitude_seam(self):
+        for options in [("-srs", "EPSG:4326", "-e", 0, 10, 360, -10),
+                        ("--raster", self.raster((0, 36, 0, 10, 0, -2)))]:
+            output = self.work / "major.gpkg"
+            self.run_cli(*options, "-g", 40, 5, "-m", 80, 5, "-r", 1, 1, output)
+            ds = ogr.Open(str(output))
+            types = {f.GetGeometryRef().GetX(0): f["grid_type"] for f in ds.GetLayer(0) if f["lon"] is not None}
+            self.assertEqual([types[x] for x in (0, 40, 80, 360)], ["major", "minor", "major", "major"])
+            ds = None
+
+    def test_mars_planetocentric_latitude(self):
+        target = osr.SpatialReference()
+        target.SetFromUserInput("IAU_2015:49912")
+        path = self.work / "mars.vrt"
+        ds = gdal.GetDriverByName("VRT").Create(str(path), 10, 10, 1)
+        ds.SetSpatialRef(target)
+        ds.SetGeoTransform((0, 130000, 0, 1300000, 0, -130000))
+        ds = None
+        output = self.work / "mars.gpkg"
+        # Compare both paths with the same PROJ version and latitude convention.
+        heights = []
+        for options in [("-srs", "IAU_2015:49912", "-e", 0, 20, 20, 0), ("-raster", path)]:
+            self.run_cli(*options, "-g", 10, 10, output)
+            ds = ogr.Open(str(output))
+            line = next(f for f in ds.GetLayer(0) if f["lat"] == 10)
+            heights.append(line.GetGeometryRef().GetY(0))
+            ds = None
+        self.assertAlmostEqual(*heights, places=5)
+
+    def test_legacy_iau_projected_wkt(self):
+        for authority in ("IAU2000", "IAU_2000", "IAU_2009"):
+            wkt = ('PROJCS["Moon EQC",GEOGCS["Moon",DATUM["Moon",SPHEROID["Moon",1737400,0]],'
+                   'PRIMEM["Reference_Meridian",0],UNIT["degree",0.0174532925199433],'
+                   f'AUTHORITY["{authority}","30100"]],PROJECTION["Equirectangular"],'
+                   'PARAMETER["central_meridian",0],PARAMETER["standard_parallel_1",0],UNIT["metre",1]]')
+            prj = self.work / "moon.prj"
+            prj.write_text(wkt, encoding="utf-8")
+            vrt = self.work / "moon.vrt"
+            vrt.write_text(f'<VRTDataset rasterXSize="10" rasterYSize="10"><SRS>{wkt}</SRS>'
+                           '<GeoTransform>0,35000,0,350000,0,-35000</GeoTransform>'
+                           '<VRTRasterBand dataType="Byte" band="1"/></VRTDataset>', encoding="utf-8")
+            for options in [("-srs", prj, "-e", 0, 10, 10, 0), ("-raster", vrt)]:
+                with self.subTest(authority=authority, mode=options[0]):
+                    output = self.work / "moon.gpkg"
+                    self.run_cli(*options, "-g", 5, 5, output)
+                    ds = ogr.Open(str(output))
+                    layer = ds.GetLayerByName("grid")
+                    self.assertEqual(len(layer), 6)
+                    line = next(f for f in layer if f["lon"] == 5)
+                    self.assertAlmostEqual(line.GetGeometryRef().GetX(0), math.radians(5)*1737400, places=5)
+                    ds = None
+
+    def test_raster_orthographic_disk(self):
+        path = self.raster((-1800000, 360000, 0, 1800000, 0, -360000),
+                           "+proj=ortho +lat_0=0 +lon_0=0 +R=1737400 +units=m +type=crs")
+        output = self.work / "disk.gpkg"
+        log = self.run_cli("-raster", path, "-g", 30, 30, "-r", 2, 2, output)
+        self.assertEqual(self.assert_counts(output, log)[0], 12)
+        ds = ogr.Open(str(output))
+        for feature in ds.GetLayerByName("grid"):
+            for x, y in feature.GetGeometryRef().GetPoints():
+                self.assertLessEqual(math.hypot(x, y), 1737400.001)
+
+    def test_raster_projected_antimeridian(self):
+        path = self.raster((-300000, 60000, 0, 300000, 0, -60000),
+                           "+proj=eqc +lon_0=180 +R=1737400 +units=m +type=crs")
+        output = self.work / "moon.gpkg"
+        log = self.run_cli("--raster", path, "-g", 5, 5, "-r", 1, 1, output)
+        self.assertEqual(self.assert_counts(output, log)[0], 6)
+        ds = ogr.Open(str(output))
+        grid = ds.GetLayerByName("grid")
+        self.assertEqual(sorted(f["lon"] for f in grid if f["lon"] is not None), [175, 180, 185])
+        self.assertLessEqual(max(map(abs, grid.GetExtent())), 300000.001)
+
+    def test_raster_conflicts_and_invalid_georeferencing(self):
+        output = self.work / "existing.gpkg"
+        output.write_bytes(b"original")
+        for options in (("-srs", "EPSG:4326"), ("-e", 0, 10, 10, 0), ("-mesh", "a.obj"),
+                        ("-f", "ply"), ("--lat-orig", 10)):
+            log = self.run_cli("-raster", "missing.tif", *options, output, success=False)
+            self.assertIn("--raster", log)
+            self.assertNotIn("Traceback", log)
+            if options[0] in ("-srs", "-e"):
+                self.assertIn("Use either --raster or -srs with optional -e", log)
+        path = self.raster(None)
+        self.assertIn("geotransform", self.run_cli("-raster", path, output, success=False))
+        path = self.raster((0, 1, 0, 10, 0, -1), None)
+        self.assertIn("CRS", self.run_cli("--raster", path, output, success=False))
+        self.assertEqual(output.read_bytes(), b"original")
 
     def test_srs_aliases(self):
         snapshots = []
@@ -146,7 +637,7 @@ class SharedCLI:
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
             record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
-            self.assertEqual(record["version"], "2.2.0")
+            self.assertEqual(record["version"], "2.3.0")
             self.assertIn("Moon", record["crs_wkt"])
             self.assertEqual(record["format"], "gpkg")
             self.assertEqual(record["layer"], "grid")
@@ -276,7 +767,7 @@ class SharedCLI:
         log = self.grid(output, "--metadata")
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
-            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.2.0")
+            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.3.0")
 
     def test_format_override_default_extension(self):
         for name in ("grid", "grid.db"):
@@ -357,11 +848,35 @@ class SharedCLI:
         self.assertEqual(journal.read_bytes(), b"occupied")
 
 
-class PythonPackage(SharedCLI, unittest.TestCase):
+class PythonCLI(SharedCLI):
+    def test_legacy_iau_wkt(self):
+        for authority in ("IAU2000", "IAU_2000", "IAU_2009"):
+            wkt = ('GEOGCS["Moon",DATUM["Moon",SPHEROID["Moon",1737400,0]],'
+                   'PRIMEM["Reference_Meridian",0],UNIT["degree",0.0174532925199433],'
+                   f'AUTHORITY["{authority}","30100"]]')
+            prj = self.work / "moon.prj"
+            prj.write_text(wkt, encoding="utf-8")
+            vrt = self.work / "moon.vrt"
+            vrt.write_text(f'<VRTDataset rasterXSize="10" rasterYSize="10"><SRS>{wkt}</SRS>'
+                           '<GeoTransform>0,1,0,10,0,-1</GeoTransform>'
+                           '<VRTRasterBand dataType="Byte" band="1"/></VRTDataset>', encoding="utf-8")
+            for options in [("-srs", prj, "-e", 0, 10, 10, 0), ("-raster", vrt)]:
+                with self.subTest(authority=authority, mode=options[0]):
+                    output = self.work / "legacy.gpkg"
+                    log = self.run_cli(*options, "-g", 5, 5, output)
+                    self.assertEqual(self.assert_counts(output, log), (6, 0))
+                    ds = ogr.Open(str(output))
+                    layer = ds.GetLayerByName("grid")
+                    self.assertEqual(layer.GetExtent(), (0, 10, 0, 10))
+                    self.assertEqual(layer.GetSpatialRef().GetSemiMajor(), 1737400)
+                    ds = None
+
+
+class PythonPackage(PythonCLI, unittest.TestCase):
     command = [sys.executable, "-m", "mkgraticule_planet"]
 
 
-class PythonStandalone(SharedCLI, unittest.TestCase):
+class PythonStandalone(PythonCLI, unittest.TestCase):
     command = [sys.executable, str(ROOT / "standalone/mkgraticule_planet.py")]
 
 
@@ -509,7 +1024,7 @@ class PLYTests:
             self.run_cli("-mesh", mesh, "-g", 90, 45, "-r", 30, 20, "-e", -180, 80, 180, -80,
                          "--metadata", *extra, output)
             header, body = output.read_text().split("end_header\n", 1)
-            self.assertIn("comment mkgraticule version=\"2.2.0\"", header)
+            self.assertIn("comment mkgraticule version=\"2.3.0\"", header)
             self.assertIn('comment mkgraticule grid="90 45"', header)
             for key in ("srs", "crs_wkt", "major", "layer", "qview", "yes", "dry_run"):
                 self.assertNotIn(f"comment mkgraticule {key}=", header)

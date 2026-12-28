@@ -21,7 +21,8 @@ class GraticuleResult:
 
 
 def mkgraticule(
-    outfile: str | Path, *, srs: str | Path | None = None, format: str | None = None,
+    outfile: str | Path, *, srs: str | Path | None = None, raster: str | Path | None = None,
+    format: str | None = None,
     grid: Sequence[float] | None = None, res: Sequence[float] | None = None,
     extent: Sequence[float] | None = None, major: Sequence[float] | None = None,
     units: str = "degrees", layer: str | None = None, no_duplicate_endpoint: bool = False,
@@ -39,6 +40,7 @@ def mkgraticule(
 ) -> GraticuleResult:
     """Generate one graticule. A dry run returns the plan without writing a file.
 
+    For 2D output, raster supplies both the CRS and the clipping footprint.
     Distances for mesh PLY use mesh units. Kernel PLY defaults to kilometres
     and planetocentric latitude. Use yes=True to approve large outputs.
     """
@@ -46,6 +48,7 @@ def mkgraticule(
     from ._cli import _execute, _validate
     args.outfile = str(outfile)
     args.srs = None if srs is None else str(srs)
+    args.raster = None if raster is None else str(raster)
     args.input_mesh = None if input_mesh is None else str(input_mesh)
     args.grid_given, args.res_given, args.extent_given = (v is not None for v in (grid, res, extent))
     args.grid = (5, 5) if grid is None else grid
