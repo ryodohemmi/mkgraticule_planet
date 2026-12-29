@@ -22,11 +22,14 @@ See [Installation](#installation) for environment setup and standalone usage.
 
 Full documentation: https://mkgraticule-planet.readthedocs.io/
 
-## Raster grids in v2.3
+## Raster grids in v2.3.1
 
-Use a georeferenced image or DEM to set both the output CRS and the grid footprint.
-Python and R clip the lines to the outer pixel edges, including rotated rasters.
-NoData cells inside the footprint keep their grid lines.
+Python and R use the raster CRS and round the outer pixel bounds out to the
+nearest multiples of the grid spacing. A raster spanning 21.5° to 31.5° with
+`-g 1 1` gets all 12 meridians from 21° through 32°. Parallels run from
+21° to 32°. This replaces the footprint clipping in v2.3.0. A bound past a
+grid line by at most 0.1% of the spacing and half a pixel stays on that line
+(`--raster-tolerance`).
 
 ```sh
 mkgraticule --raster moon.tif --dry-run moon.gpkg
@@ -448,7 +451,7 @@ Rscript mkgraticule_planet.R -g 10 10 \
 By default, `-g`, `-r`, `-m` and `-e` are in degrees. With `-u meters` (default: `-u degrees`) they are interpreted as metres in the projected output CRS, and an easting/northing grid is written directly in that CRS, without reprojection. This is a planar grid similar to QGIS's Create Grid, not a degree-based graticule.
 
 - Requires a projected CRS with metre units.
-- Supply `-e` in projected metres (`xmin ymax xmax ymin`) or use `--raster` for both CRS and footprint.
+- Supply `-e` in projected metres (`xmin ymax xmax ymin`) or use `--raster` to derive the CRS and round the bounds outward to the grid.
 - Grid lines are placed at integer multiples of the step (anchored at 0) and span the extent.
 - Defaults are `-g 5000 5000` and `-r 100 100` (metres). Lines are sampled at the `-r` spacing; see [Output size check](#output-size-check) for the recommended range.
 - Output fields are `x`, `y` and `grid_type` (see [Output fields](#output-fields)); no companion point layer is written.

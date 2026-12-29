@@ -22,7 +22,7 @@ class GraticuleResult:
 
 def mkgraticule(
     outfile: str | Path, *, srs: str | Path | None = None, raster: str | Path | None = None,
-    format: str | None = None,
+    raster_tolerance: float = 0.001, format: str | None = None,
     grid: Sequence[float] | None = None, res: Sequence[float] | None = None,
     extent: Sequence[float] | None = None, major: Sequence[float] | None = None,
     units: str = "degrees", layer: str | None = None, no_duplicate_endpoint: bool = False,
@@ -40,7 +40,9 @@ def mkgraticule(
 ) -> GraticuleResult:
     """Generate one graticule. A dry run returns the plan without writing a file.
 
-    For 2D output, raster supplies both the CRS and the clipping footprint.
+    For 2D output, raster supplies the CRS and bounds to round out to the grid.
+    A bound stays on a grid line it passes by at most raster_tolerance times the
+    grid spacing and half a pixel.
     Distances for mesh PLY use mesh units. Kernel PLY defaults to kilometres
     and planetocentric latitude. Use yes=True to approve large outputs.
     """

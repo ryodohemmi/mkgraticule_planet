@@ -6,7 +6,7 @@ suppressPackageStartupMessages({
   library(RSQLite)
 })
 
-VERSION <- "2.3.0"
+VERSION <- "2.3.1"
 args <- commandArgs(trailingOnly = TRUE)
 
 usage <- function(status = 0) {
@@ -47,7 +47,11 @@ usage <- function(status = 0) {
     "      Required for 2D output unless using --raster.\n",
     "      See https://spatialreference.org/\n",
     "  -raster, --raster PATH\n",
-    "      Use a raster's CRS and clip to its footprint. Exclusive with -srs and -e.\n",
+    "      Use a raster's CRS and round its bounds outward to the grid. Exclusive with -srs and -e.\n",
+    "  -rtol, --raster-tolerance FRACTION\n",
+    "      With --raster, keep a bound on a grid line it passes by at most this fraction of\n",
+    "      the grid spacing and half a pixel (0 to 1, default: 0.001).\n",
+    "      Use 0 to allow only for numerical rounding and projection errors.\n",
     "  -e, --extent ulx uly lrx lry\n",
     "      Set a spatial extent of the output file\n",
     "      Maps to: lon-min lat-max lon-max lat-min\n",
@@ -246,6 +250,12 @@ parse_args <- function(args) {
       next
     }
 
+    if (key %in% c("-rtol", "--raster-tolerance")) {
+      res[["raster-tolerance"]] <- expect_n_values(args, i, 1, key)[1]
+      i <- i + 2
+      next
+    }
+
     if (key %in% c("-raster", "--raster")) {
       res[["raster"]] <- expect_n_values(args, i, 1, key)[1]
       i <- i + 2
@@ -399,7 +409,7 @@ deg_text <- function(x) {
   if (abs(x - round(x)) < 1e-9) {
     return(as.character(as.integer(round(x))))
   }
-  s <- format(x, scientific = FALSE, trim = TRUE, digits = 15)
+  s <- sprintf("%.10f", x)
   s <- sub("\\.?0+$", "", s)
   if (identical(s, "-0")) s <- "0"
   s
@@ -1514,6 +1524,13 @@ reproject_grid <- function(grid, crs, skip, partial) {
   transformed[!failed, , drop = FALSE]
 }
 
+# Closed ring along the outer pixel edges, or through the outer pixel centers for inset 0.5.
+raster_ring <- function(gt, width, height, inset = 0) {
+  x <- c(inset, width-inset, width-inset, inset, inset)
+  y <- c(inset, inset, height-inset, height-inset, inset)
+  cbind(gt[1] + gt[2]*x + gt[3]*y, gt[4] + gt[5]*x + gt[6]*y)
+}
+
 read_raster_frame <- function(path) {
   info <- sf::gdal_read(path, read_data = FALSE)
   if (!length(info$bands)) stop("Select a raster dataset with at least one band.")
@@ -1534,117 +1551,288 @@ read_raster_frame <- function(path) {
       gt[2] * gt[6] == gt[3] * gt[5]) stop("Raster requires an invertible affine geotransform.")
   width <- info$cols[2]
   height <- info$rows[2]
-  x <- c(0, width, width, 0, 0)
-  y <- c(0, 0, height, height, 0)
-  corners <- cbind(gt[1] + gt[2]*x + gt[3]*y, gt[4] + gt[5]*x + gt[6]*y)
-  # Clip in the raster's planar coordinate space, including 0..360 longitude.
-  list(wkt = wkt, corners = corners, polygon = st_sfc(st_polygon(list(corners))),
+  list(wkt = wkt, polygon = st_sfc(st_polygon(list(raster_ring(gt, width, height)))),
        metadata = list(mode = "raster", raster = basename(path), raster_size = c(width, height),
                        raster_geotransform = gt))
 }
 
-raster_degree_bounds <- function(frame, projected, geographic) {
-  edges <- lapply(1:4, function(i) {
-    a <- frame$corners[i, ]
-    b <- frame$corners[i+1, ]
-    cbind(seq(a[1], b[1], length.out = 257), seq(a[2], b[2], length.out = 257))
-  })
-  ll <- grid_project(projected, geographic, do.call(rbind, edges))
-  valid <- is.finite(ll[, 1]) & is.finite(ll[, 2])
-  padding <- c(0, 0)
-  if (!all(valid)) {
-    if (!any(valid)) return(c(-180, 90, 180, -90))
-    # Estimate the visible portion of partial disks with an interior mesh.
-    uv <- as.matrix(expand.grid(seq(0, 1, length.out = 33), seq(0, 1, length.out = 33)))
-    basis <- sweep(frame$corners[c(2, 4), ], 2, frame$corners[1, ])
-    inner <- sweep(uv %*% basis, 2, frame$corners[1, ], "+")
-    interior <- grid_project(projected, geographic, inner)
-    ll <- ll[valid, , drop = FALSE]
-    if (nrow(ll) > 1) {
-      jumps <- diff(ll)
-      jumps[, 1] <- (jumps[, 1] + 180) %% 360 - 180
-      padding <- apply(abs(jumps), 2, max)
-    }
-    ll <- rbind(ll, interior[is.finite(interior[, 1]) & is.finite(interior[, 2]), , drop = FALSE])
-  }
-  lon <- ll[, 1] - 360 * cumsum(c(0, round(diff(ll[, 1]) / 360)))
-  lon <- range(lon) + c(-1, 1)*padding[1]
-  lat <- range(ll[, 2]) + c(-1, 1)*padding[2]
-  for (pole in c(-90, 90)) {
-    xy <- grid_project(geographic, projected, cbind(c(0, 90), pole))
-    if (all(is.finite(xy)) && sqrt(sum((xy[1, ] - xy[2, ])^2)) <= 1e-7 &&
-        st_intersects(frame$polygon, st_point(xy[1, ]), sparse = FALSE)[1]) {
-      lon <- c(-180, 180)
-      lat <- c(lat, pole)
-    }
-  }
-  width <- diff(range(lon))
-  west <- (min(lon) + 180) %% 360 - 180
-  east <- west + width
-  if (width >= 360 - 1e-9 || (west < 0 && east > 180) || east > 360) {
-    west <- -180
-    east <- 180
-  }
-  c(west, min(90, max(lat)), east, max(-90, min(lat)))
+raster_lonlat <- function(projected, geographic, coords) {
+  # Some projections return wrapped longitudes for positions off the map.
+  # Only positions that project back onto themselves are usable. PROJ loses
+  # about half its digits next to a pole, up to 1e-8 of the body radius.
+  ll <- grid_project(projected, geographic, coords)
+  back <- grid_project(geographic, projected, ll)
+  error <- pmax(abs(back[, 1] - coords[, 1]), abs(back[, 2] - coords[, 2]))
+  tolerance <- max(1e-6 * max(abs(coords)), 1e-7 * projected$SemiMajor)
+  ll[!(is.finite(error) & error <= tolerance), ] <- NaN
+  ll
 }
 
-raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, dy) {
-  bounds <- st_bbox(frame$polygon)
-  extent <- unname(bounds[c("xmin", "ymax", "xmax", "ymin")])
-  frame$snap <- c(0, 0)
-  if (!is_meters && projected) {
-    method <- regmatches(target$wkt, regexpr('METHOD[[]"[^"]+', target$wkt))
-    if (length(method) && grepl("Equidistant Cylindrical|Equirectangular|^METHOD[[]\"Mercator |Pseudo[ -]Mercator", method)) {
+# Central meridian of a projection that is cut open 180 degrees away from it.
+seam_longitude <- function(projected, geographic) {
+  center <- get_projection_center_lat_lon(projected)$lon
+  if (is.null(center)) center <- 0
+  lat <- seq(-80, 80, 10)
+  size <- function(xy) sqrt(rowSums(xy^2))
+  # A west-positive CRS can state the parameter with the opposite sign.
+  for (lon in c(center, -center)) {
+    lon <- 180 - (180 - lon) %% 360
+    west <- grid_project(geographic, projected, cbind(lon - 180 + 1e-6, lat))
+    near <- grid_project(geographic, projected, cbind(lon - 180 + 2e-6, lat))
+    east <- grid_project(geographic, projected, cbind(lon + 180 - 1e-6, lat))
+    if (any(size(east - west) > 1000 * size(near - west), na.rm = TRUE)) return(lon)
+  }
+  NULL
+}
+
+# Geographic bounds of the ring, or NULL if no part of it can be inverse-projected.
+raster_degree_bounds <- function(ring, projected, geographic, gt, width, height, inset, seam) {
+  finite <- function(xy) is.finite(xy[, 1]) & is.finite(xy[, 2])
+  distance <- function(xy, point) sqrt((xy[, 1] - point[1])^2 + (xy[, 2] - point[2])^2)
+  to_pixel <- function(xy) solve(matrix(gt[c(2, 5, 3, 6)], 2), xy - gt[c(1, 4)])
+  # Latitude and longitude have no extremum inside the usable part of the
+  # raster except at a pole, so follow the outline of that part.
+  ring_points <- function(t) {
+    i <- floor(t) %% 4 + 1
+    ring[i, , drop = FALSE] + (t %% 1) * (ring[i+1, , drop = FALSE] - ring[i, , drop = FALSE])
+  }
+  t <- (0:1023) / 256
+  # Find a usable position to search from if parts of the ring are off the map.
+  # Also sample the point on each edge nearest the projection center. A narrow
+  # limb can fall entirely between regular samples, even on a sheared raster
+  # where clamping pixel coordinates misses the disk.
+  uv <- as.matrix(expand.grid(inset + (width - 2*inset) * (0:32) / 32,
+                              inset + (height - 2*inset) * (0:32) / 32))
+  center <- get_projection_center_lat_lon(projected)
+  xy <- grid_project(geographic, projected, cbind(if (is.null(center$lon)) 0 else center$lon,
+                                                  if (is.null(center$lat)) 0 else center$lat))
+  if (all(is.finite(xy))) {
+    edges <- diff(ring)
+    length2 <- rowSums(edges^2)
+    along <- -rowSums(sweep(ring[1:4, ], 2, xy[1, ]) * edges)
+    fraction <- ifelse(length2 > 0, along / length2, 0)
+    t <- sort(unique(c(t, ((0:3) + pmin(1, pmax(0, fraction))) %% 4)))
+    uv <- rbind(uv, pmin(pmax(to_pixel(xy[1, ]), inset), c(width, height) - inset))
+  }
+  mesh <- cbind(gt[1] + uv[, 1]*gt[2] + uv[, 2]*gt[3], gt[4] + uv[, 1]*gt[5] + uv[, 2]*gt[6])
+  mesh <- rbind(mesh, ring_points(t))
+  mesh <- mesh[finite(raster_lonlat(projected, geographic, mesh)), , drop = FALSE]
+  if (!nrow(mesh)) return(NULL)
+  anchor <- mesh[which.min(distance(mesh, colMeans(mesh))), ]
+
+  pixel <- min(sqrt(sum(gt[c(2, 5)]^2)), sqrt(sum(gt[c(3, 6)]^2)))
+  # Exclude only coordinate noise at the pole, never whole pixels of a long strip.
+  pole_radius <- min(0.001 * pixel, max(1e-7, 64 * .Machine$double.eps * max(abs(ring))))
+  tolerance <- 2e-9 * (width + height) + 1e-15 * max(abs(ring)) / pixel
+  edge_poles <- list()
+  poles <- numeric(0)
+  all_longitudes <- FALSE
+  for (pole in c(-90, 90)) {
+    xy <- grid_project(geographic, projected, cbind(c(0, 90), pole))
+    if (!all(is.finite(xy)) || sqrt(sum((xy[1, ] - xy[2, ])^2)) > 1e-7) next
+    uv <- to_pixel(xy[1, ])
+    depth <- min(uv - inset, c(width, height) - inset - uv)
+    if (depth < -tolerance) next
+    poles <- c(poles, pole)
+    if (depth <= tolerance) edge_poles <- c(edge_poles, list(xy[1, ])) else all_longitudes <- TRUE
+  }
+
+  # Positions along the ring, moved toward the anchor onto the edge of the map.
+  outline <- function(t) {
+    xy <- ring_points(t)
+    ll <- raster_lonlat(projected, geographic, xy)
+    bad <- which(!finite(ll))
+    if (length(bad)) {
+      ray <- sweep(xy[bad, , drop = FALSE], 2, anchor)
+      low <- numeric(length(bad))
+      size <- 1
+      for (k in seq_len(13)) {
+        size <- size / 16
+        s <- as.vector(outer(low, size * (1:15), "+"))
+        ok <- finite(raster_lonlat(projected, geographic, cbind(anchor[1] + s*ray[, 1], anchor[2] + s*ray[, 2])))
+        ok <- matrix(ok, ncol = 15)
+        alive <- rep(TRUE, length(bad))
+        for (j in 1:15) {
+          alive <- alive & ok[, j]
+          low <- low + size * alive
+        }
+      }
+      xy[bad, ] <- cbind(anchor[1] + low*ray[, 1], anchor[2] + low*ray[, 2])
+      ll[bad, ] <- raster_lonlat(projected, geographic, xy[bad, , drop = FALSE])
+    }
+    if (!is.null(seam)) {
+      # Both edges of the map share a longitude. Use the nearer one.
+      offset <- (ll[, 1] - seam + 180) %% 360 - 180
+      edge <- which(abs(offset) > 180 - 1e-6)
+      if (length(edge)) {
+        gap <- lapply(c(1, -1), function(side) {
+          at <- grid_project(geographic, projected, cbind(seam + side*(180 - 1e-9), ll[edge, 2])) -
+            xy[edge, , drop = FALSE]
+          sqrt(rowSums(at^2))
+        })
+        offset[edge] <- ifelse(gap[[1]] <= gap[[2]], 1, -1) * abs(offset[edge])
+      }
+      ll[, 1] <- seam + offset
+    }
+    # A pole on the outline has no longitude of its own.
+    for (point in edge_poles) ll[distance(xy, point) <= pole_radius, 1] <- NaN
+    ll
+  }
+
+  ll <- outline(t)
+  known <- is.finite(ll[, 1])
+  t <- t[known]
+  ll <- ll[known, , drop = FALSE]
+  n <- length(t)
+  if (!n) return(NULL)
+  if (is.null(seam)) {
+    # Start after the largest jump, which can cross a pole on the outline.
+    jump <- which.max(abs((diff(c(ll[, 1], ll[1, 1])) + 180) %% 360 - 180))
+    first <- (seq_len(n) - 1 + jump) %% n + 1
+    t <- t[first]
+    ll <- ll[first, , drop = FALSE]
+    ll[, 1] <- ll[, 1] - 360 * cumsum(c(0, round(diff(ll[, 1]) / 360)))
+  }
+  # Collect the highest samples toward the west, north, east and south.
+  axes <- c(1, 2, 1, 2)
+  signs <- c(-1, 1, 1, -1)
+  peaks <- lapply(1:4, function(k) {
+    value <- signs[k] * ll[, axes[k]]
+    peak <- which(value >= value[c(n, seq_len(n-1))] & value >= value[c(seq_len(n)[-1], 1)])
+    head(peak[order(-value[peak])], 4)
+  })
+  side <- rep(1:4, lengths(peaks))
+  peak <- unlist(peaks)
+  axis <- axes[side]
+  sign <- signs[side]
+  best <- sign * ll[cbind(peak, axis)]
+  at <- t[peak]
+  # Longitudes across a pole are half a turn apart. Align new positions with
+  # the middle of the interval, where rounding cannot pick the wrong turn.
+  middle <- mean(range(ll[, 1]))
+  # Narrow the search around all of them at once.
+  size <- 1 / 256
+  for (k in seq_len(6)) {
+    near <- outer(at, size * (-8:8) / 8, "+")
+    found <- outline(as.vector(near))
+    if (is.null(seam)) found[, 1] <- found[, 1] + 360 * round((middle - found[, 1]) / 360)
+    score <- sign * found[cbind(seq_len(nrow(found)), axis)]
+    score[!is.finite(found[, 1])] <- -Inf
+    score <- matrix(score, ncol = 17)
+    i <- cbind(seq_along(at), max.col(score, ties.method = "first"))
+    at <- ifelse(score[i] > best, near[i], at)
+    best <- pmax(best, score[i])
+    size <- size / 8
+  }
+  bounds <- signs * vapply(1:4, function(k) max(best[side == k]), numeric(1))
+  west <- bounds[1]
+  north <- max(bounds[2], poles)
+  east <- bounds[3]
+  south <- min(bounds[4], poles)
+  if (!is.null(seam)) {
+    if (all_longitudes) {
+      west <- seam - 180
+      east <- seam + 180
+    }
+  } else {
+    turn <- west - ((west + 180) %% 360 - 180)
+    west <- west - turn
+    east <- east - turn
+    if (all_longitudes || east - west >= 360 - 1e-9) {
+      west <- -180
+      east <- 180
+    } else if (east > 360) {
+      west <- west - 360
+      east <- east - 360
+    }
+  }
+  c(west, min(90, north), east, max(-90, south))
+}
+
+# Grid lines enclosing low..high. Lines up to the inner bounds are close enough.
+# slack covers floating-point error only.
+round_out <- function(low, high, inner_low, inner_high, step, slack) {
+  line_below <- function(bound, inner) {
+    line <- ceiling((bound - slack) / step) * step
+    if (line <= inner + slack) line else line - step
+  }
+  low <- line_below(low, inner_low)
+  high <- -line_below(-high, -inner_high)
+  # Both edges can reach the same line, such as one through the middle of a
+  # single pixel. Enclose the raster rather than favor one side.
+  if (low < high) c(low, high) else c(low - step, high + step)
+}
+
+raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, dy, tolerance) {
+  method <- regmatches(target$wkt, regexpr('METHOD[[]"[^"]+', target$wkt))
+  cylindrical <- !is_meters && projected && length(method) &&
+    grepl("Equidistant Cylindrical|Equirectangular|^METHOD[[]\"Mercator |Pseudo[ -]Mercator", method)
+  mercator <- cylindrical && grepl("Mercator", method)
+  gt <- frame$metadata$raster_geotransform
+  width <- frame$metadata$raster_size[1]
+  height <- frame$metadata$raster_size[2]
+  if (!is_meters && projected && !cylindrical) frame$seam <- seam_longitude(target, geographic)
+  bounds_of <- function(inset) {
+    ring <- raster_ring(gt, width, height, inset)
+    if (cylindrical) {
       center <- get_projection_center_lat_lon(target)$lon
       if (is.null(center)) center <- 0
       ref <- grid_project(geographic, target, cbind(c(center, center+1), 0))
       step <- ref[2, 1] - ref[1, 1]
       if (!is.finite(step) || step == 0) stop("Cannot determine the raster longitude scale.")
       x0 <- ref[1, 1]
-      frame$cylinder <- list(center = center, x0 = x0, step = step)
-      lon <- center + (frame$corners[, 1] - x0) / step
-      y <- frame$corners[, 2]
-      if (!grepl("Mercator", method)) {
+      frame$cylinder <<- list(center = center, x0 = x0, step = step)
+      lon <- center + (ring[, 1] - x0) / step
+      y <- ring[, 2]
+      if (!mercator) {
         poles <- grid_project(geographic, target, cbind(center, c(-90, 90)))
         y <- pmax(min(poles[, 2]), pmin(max(poles[, 2]), y))
       }
       lat <- grid_project(target, geographic, cbind(x0, y))[, 2]
       if (!all(is.finite(lat))) stop("Cannot determine the raster latitude range.")
-      extent <- c(min(lon), max(lat), max(lon), min(lat))
-    } else {
-      extent <- raster_degree_bounds(frame, target, geographic)
+      return(c(min(lon), max(lat), max(lon), min(lat)))
     }
+    if (!is_meters && projected) {
+      return(raster_degree_bounds(ring, target, geographic, gt, width, height, inset, frame$seam))
+    }
+    c(min(ring[, 1]), max(ring[, 2]), max(ring[, 1]), min(ring[, 2]))
+  }
+  extent <- bounds_of(0)
+  if (is.null(extent)) stop("Raster has no usable coordinate extent.")
+  # Numerical error only: a few units in the last place of the bounds, or
+  # projection noise far below both the grid spacing and the pixel size.
+  slack <- function(low, high, step) {
+    max(16 * .Machine$double.eps * max(abs(low), abs(high), step),
+        min(1e-9 * step, 1e-6 * (high - low) / (2 * max(width, height))))
+  }
+  slack_x <- slack(extent[1], extent[3], dx)
+  slack_y <- slack(extent[4], extent[2], dy)
+  # Grid lines between these bounds and the outer edges are within the
+  # tolerance, which never exceeds half a pixel so all pixel centers stay inside.
+  inner <- if (tolerance > 0) bounds_of(0.5)
+  if (is.null(inner)) {
+    # No pixel center may be usable even if part of the outer pixels is.
+    inner <- extent
+  } else {
+    if (!is_meters) {
+      # Compare longitudes on the same turn.
+      inner[c(1, 3)] <- inner[c(1, 3)] + 360 * round((sum(extent[c(1, 3)]) - sum(inner[c(1, 3)])) / 720)
+    }
+    inner <- c(min(inner[1], extent[1] + tolerance*dx), max(inner[2], extent[2] - tolerance*dy),
+               max(inner[3], extent[3] - tolerance*dx), min(inner[4], extent[4] + tolerance*dy))
   }
   if (!is_meters && (!projected || !is.null(frame$cylinder))) {
     # Limit the grid before estimating its size or sampling parallels.
     if (extent[1] >= 360 - 1e-9) stop("No usable raster longitude range at or below 360 degrees.")
-    gt <- frame$metadata$raster_geotransform
     half <- abs(extent[3:4] - extent[1:2]) / (2*frame$metadata$raster_size)
-    # Check all four original edges before clipping, including on coarse grids.
+    # Check all four original edges before rounding, including on coarse grids.
     rounded_globe <- gt[3] == 0 && gt[5] == 0 &&
       all(abs(extent - c(0, 90, 360, -90)) <= rep(half, 2))
-    if (extent[3] > 360 + 1e-9 && !rounded_globe) {
-      last <- floor(extent[3] / dx + 1e-9) * dx
-      parallel <- ceiling(max(-90, extent[4]) / dy - 1e-9) <= floor(min(90, extent[2]) / dy + 1e-9)
-      if (parallel || last > 360 + 1e-9) {
-        message("WARNING: Raster extends beyond 360 degrees longitude. ",
-                "No grid will be generated beyond 360 degrees.")
-      }
+    if (inner[3] > 360 + 1e-9 && !rounded_globe) {
+      message("WARNING: Raster extends beyond 360 degrees longitude. ",
+              "No grid will be generated beyond 360 degrees.")
     }
     extent[3] <- min(extent[3], 360)
-    if (gt[3] == 0 && gt[5] == 0) {
-      half <- abs(extent[3:4] - extent[1:2]) / (2*frame$metadata$raster_size)
-      for (left in c(-180, 0)) {
-        if (all(abs(extent[c(1, 3)] - c(left, left+360)) <= half[1])) {
-          extent[c(1, 3)] <- c(left, left+360)
-          frame$snap[1] <- abs(gt[2])/2
-        }
-      }
-      if (all(abs(extent[c(2, 4)] - c(90, -90)) <= half[2])) {
-        extent[c(2, 4)] <- c(90, -90)
-        frame$snap[2] <- abs(gt[6])/2
-      }
-    }
     if (extent[3]-extent[1] > 360) {
       left <- if (extent[1]+extent[3] >= 180) 0 else -180
       extent[c(1, 3)] <- c(left, left+360)
@@ -1654,7 +1842,40 @@ raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, d
     extent[2] <- min(90, extent[2])
     extent[4] <- max(-90, extent[4])
   }
-  frame$extent <- extent
+  if (extent[1] >= extent[3] || extent[4] >= extent[2]) stop("Raster has no usable coordinate extent.")
+  # Use the same bounds for previews, metadata and output.
+  x <- round_out(extent[1], extent[3], inner[1], inner[3], dx, slack_x)
+  y <- round_out(extent[4], extent[2], inner[4], inner[2], dy, slack_y)
+  if (!is_meters) {
+    left <- if (is.null(frame$seam)) -Inf else frame$seam - 180
+    right <- if (is.null(frame$seam)) 360 else min(frame$seam + 180, 360)
+    # A map limit can collapse a snapped interval. Retry just that axis
+    # without snapping, also preserving full turns.
+    if (max(left, x[1]) >= min(right, x[2]) ||
+        (diff(x) < 360 - 1e-9 && extent[3]-extent[1] >= 360 - 1e-9)) {
+      x <- round_out(extent[1], extent[3], extent[1], extent[3], dx, slack_x)
+    }
+    x <- c(max(left, x[1]), min(right, x[2]))
+    if (diff(x) > 360 + 1e-9) x <- extent[c(1, 3)]
+
+    limit_latitude <- function(bounds) {
+      if (mercator) {
+        # At or within 1e-6 degrees of a pole, stop at the raster edge.
+        if (bounds[1] <= -90 + 1e-6) bounds[1] <- extent[4]
+        if (bounds[2] >= 90 - 1e-6) bounds[2] <- extent[2]
+        return(bounds)
+      }
+      c(max(-90, bounds[1]), min(90, bounds[2]))
+    }
+    y <- limit_latitude(y)
+    if (y[1] >= y[2]) {
+      y <- limit_latitude(round_out(extent[4], extent[2], extent[4], extent[2], dy, slack_y))
+    }
+  }
+  if (x[1] >= x[2] || y[1] >= y[2]) stop("Raster has no usable coordinate extent.")
+  # Adding zero turns -0 into 0.
+  frame$extent <- c(x[1], y[2], x[2], y[1]) + 0
+  frame$metadata$raster_tolerance <- tolerance
   frame
 }
 
@@ -1673,7 +1894,7 @@ normalize_raster_longitudes <- function(grid) {
   grid
 }
 
-project_raster_line <- function(line, src, dst, cylinder) {
+project_raster_line <- function(line, src, dst, cylinder, seam = NULL) {
   coords <- unclass(line)
   if (!is.null(cylinder)) {
     xy <- grid_project(src, dst, cbind(cylinder$center, coords[, 2]))
@@ -1681,11 +1902,15 @@ project_raster_line <- function(line, src, dst, cylinder) {
     if (!all(is.finite(xy))) stop("Cannot project the raster grid in this latitude range.")
     return(list(st_linestring(xy)))
   }
+  if (!is.null(seam)) {
+    # PROJ can place both edges of the map on the same side. Stay just inside.
+    coords[, 1] <- pmin(pmax(coords[, 1], seam - 180 + 1e-9), seam + 180 - 1e-9)
+  }
   xy <- grid_project(src, dst, coords)
   i <- seq_len(nrow(coords) - 1L)
   mid <- (coords[i, , drop = FALSE] + coords[i+1, , drop = FALSE]) / 2
   mid <- grid_project(src, dst, mid)
-  # Split at invalid vertices and projection seams before clipping.
+  # Split at invalid vertices and projection seams.
   left <- sqrt(rowSums((mid - xy[i, , drop = FALSE])^2))
   right <- sqrt(rowSums((mid - xy[i+1, , drop = FALSE])^2))
   ok <- is.finite(left) & is.finite(right) & pmax(left, right) <= 10 * pmin(left, right) + 1e-8
@@ -1694,47 +1919,13 @@ project_raster_line <- function(line, src, dst, cylinder) {
   lapply(seq_along(starts), function(k) st_linestring(xy[starts[k]:ends[k], , drop = FALSE]))
 }
 
-project_grid_lines <- function(grid, target, cylinder = NULL) {
-  runs <- lapply(st_geometry(grid), project_raster_line, src = st_crs(grid), dst = target, cylinder = cylinder)
+project_grid_lines <- function(grid, target, cylinder = NULL, seam = NULL) {
+  runs <- lapply(st_geometry(grid), project_raster_line, src = st_crs(grid), dst = target, cylinder = cylinder,
+                 seam = seam)
   grid <- grid[rep(seq_along(runs), lengths(runs)), , drop = FALSE]
   if (!nrow(grid)) stop("No grid line could be projected. Try a smaller -g interval.")
   st_geometry(grid) <- st_sfc(do.call(c, runs), crs = target)
   grid
-}
-
-clip_raster_grid <- function(grid, frame, target) {
-  if (st_crs(grid) != target) grid <- project_grid_lines(grid, target, frame$cylinder)
-  # Use planar GEOS even for geographic rasters. Keep coincident edges intact.
-  bounds <- st_bbox(frame$polygon)
-  tolerance <- pmax(frame$snap, 1e-12 * pmax(1, abs(bounds[1:2]), abs(bounds[3:4])))
-  snap_line <- function(line) {
-    for (axis in 1:2) {
-      lo <- bounds[axis]
-      hi <- bounds[axis+2]
-      v <- line[, axis]
-      line[v < lo & v >= lo-tolerance[axis], axis] <- lo
-      line[v > hi & v <= hi+tolerance[axis], axis] <- hi
-    }
-    line
-  }
-  st_geometry(grid) <- st_sfc(lapply(st_geometry(grid), snap_line))
-  grid <- st_set_crs(grid, NA)
-  inside <- st_covered_by(grid, frame$polygon, sparse = FALSE)[, 1]
-  pieces <- suppressWarnings(st_intersection(grid[!inside, ], frame$polygon))
-  pieces <- pieces[st_dimension(pieces) == 1, ]
-  if (nrow(pieces)) {
-    if (inherits(st_geometry(pieces), "sfc_GEOMETRY") ||
-        inherits(st_geometry(pieces), "sfc_GEOMETRYCOLLECTION")) {
-      pieces <- st_collection_extract(pieces, "LINESTRING", warn = FALSE)
-    }
-    multi <- st_cast(st_geometry(pieces), "MULTILINESTRING")
-    # Mixed merge results must be multipart before sf splits them into rows.
-    st_geometry(pieces) <- st_cast(st_line_merge(multi), "MULTILINESTRING")
-    pieces <- st_cast(pieces, "LINESTRING", warn = FALSE)
-  }
-  out <- rbind(grid[inside, ], pieces)
-  if (!nrow(out)) stop("No grid line falls inside the raster. Try a smaller -g interval.")
-  st_set_crs(out[order(out$row_no), ], target)
 }
 
 main <- function() {
@@ -1759,6 +1950,10 @@ if (!is.null(opts[["raster"]])) {
   }
   if (identical(normalizePath(opts[["raster"]], mustWork = FALSE), normalizePath(output, mustWork = FALSE))) {
     stop("Choose an output path different from the input raster.")
+  }
+  raster_tolerance <- to_num(get_optional(opts, "raster-tolerance", "0.001"), "--raster-tolerance / -rtol")
+  if (!is.finite(raster_tolerance) || raster_tolerance < 0 || raster_tolerance > 1) {
+    stop(sprintf("raster-tolerance must be a fraction from 0 to 1 (got %s).", raster_tolerance))
   }
   frame <- read_raster_frame(opts[["raster"]])
   proj_crs <- frame$wkt
@@ -1873,7 +2068,7 @@ west_positive <- grepl('AXIS[[]"[^"]+",[[:space:]]*west', crs_geo$wkt)
 crs_proj <- st_crs(proj_crs)
 projected <- !is_geographic_input(proj_crs)
 if (!is.null(frame)) {
-  frame <- raster_bounds(frame, crs_proj, crs_geo, is_meters, projected, mer_step, par_step)
+  frame <- raster_bounds(frame, crs_proj, crs_geo, is_meters, projected, mer_step, par_step, raster_tolerance)
   lon_min <- frame$extent[1]
   lat_max <- frame$extent[2]
   lon_max <- frame$extent[3]
@@ -1930,7 +2125,9 @@ if (isTRUE(opts[["dry-run"]])) {
   cat(sprintf("Dry run: %s\n", output))
   cat(sprintf("Format: %s; units: %s\n", if (is_gpkg) "gpkg" else "spatialite", units))
   show_wkt(crs_proj)
-  cat(sprintf("Extent (xmin ymax xmax ymin): %s\n", paste(c(lon_min, lat_max, lon_max, lat_min), collapse = " ")))
+  extent <- c(lon_min, lat_max, lon_max, lat_min)
+  if (!is.null(frame)) extent <- sprintf("%.15g", extent)
+  cat(sprintf("Extent (xmin ymax xmax ymin): %s\n", paste(extent, collapse = " ")))
   cat(sprintf("Grid: %s; resolution: %s; major: %s\n",
               paste(c(mer_step, par_step), collapse = " "),
               paste(c(vstep_lon, vstep_lat), collapse = " "),
@@ -2065,7 +2262,6 @@ if (identical(units, "meters")) {
 
   print_separator(term_width)
   cat(sprintf("Meter grid (no reprojection): %s\n\n", authority_label(proj_crs)))
-  if (!is.null(frame)) grid_m <- clip_raster_grid(grid_m, frame, crs_proj)
 
   if (is_gpkg) {
     suppressWarnings(st_write(grid_m, output, layer = layer, delete_layer = TRUE, quiet = TRUE))
@@ -2093,9 +2289,6 @@ ticks <- if (is.null(frame)) seq_inclusive else meter_ticks
 samples <- if (is.null(frame)) seq_inclusive else meter_samples
 meridians <- ticks(lon_min, lon_max, mer_step)
 parallels <- ticks(lat_min, lat_max, par_step)
-if (!is.null(frame) && !length(meridians) && !length(parallels)) {
-  stop("No grid line falls inside the raster. Try a smaller -g interval.")
-}
 
 if (isTRUE(get_optional(opts, "no-duplicate-endpoint", FALSE))) {
   span <- lon_max - lon_min
@@ -2213,7 +2406,8 @@ if (projected && !is.null(center$lat) && !is.null(center$lon)) {
     }
   }
 
-  if (!is.null(center_xy) && all(is.finite(center_xy))) {
+  if (!is.null(center_xy) && all(is.finite(center_xy)) &&
+      (is.null(frame) || st_intersects(frame$polygon, st_point(as.numeric(center_xy)), sparse = FALSE)[1])) {
     is_pole <- !is.null(center$lat) && abs(abs(center$lat) - 90) <= 1e-9
     center_lon_val <- if (is_pole) NULL else center$lon
     point_rows[[length(point_rows) + 1L]] <- new_center_point_row(
@@ -2249,7 +2443,7 @@ if (projected) {
   }
   show_wkt(crs_proj)
   grat_out <- if (!is.null(frame)) {
-    grat_ll
+    project_grid_lines(grat_ll, crs_proj, frame$cylinder, frame$seam)
   } else if (west_positive) {
     project_grid_lines(grat_ll, crs_proj)
   } else {
@@ -2261,13 +2455,7 @@ if (projected) {
 }
 
 if (!is.null(frame)) {
-  grat_out <- clip_raster_grid(grat_out, frame, crs_proj)
   grat_out <- normalize_raster_longitudes(grat_out)
-  if (length(point_geoms)) {
-    keep <- lengths(st_intersects(st_sfc(point_geoms), frame$polygon)) > 0
-    point_geoms <- point_geoms[keep]
-    point_rows <- point_rows[keep]
-  }
 }
 if (is_gpkg) {
   suppressWarnings(st_write(grat_out, output, layer = layer, delete_layer = TRUE, quiet = TRUE))

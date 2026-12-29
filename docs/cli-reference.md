@@ -27,7 +27,8 @@ For a feature and default-value comparison, see [Python and R](implementation-co
 | Option | Default | R | Description |
 | ------ | ------- | - | ----------- |
 | `-s`, `-srs`, `--srs` | none | ✓ | Target CRS as an IAU/EPSG code, PROJ/WKT string, or `.wkt`/`.prj` file. Required for 2D output unless using a raster or kernel. |
-| `-raster`, `--raster PATH` | none | ✓ | [Use the raster CRS and clip to its footprint](usage.md#raster-grids). Exclusive with `-srs`, `-e`, projection overrides, mesh and kernel inputs. |
+| `-raster`, `--raster PATH` | none | ✓ | [Use the raster CRS and round its bounds outward to the grid](usage.md#raster-grids). Exclusive with `-srs`, `-e`, projection overrides, mesh and kernel inputs. |
+| `-rtol`, `--raster-tolerance FRACTION` | `0.001` | ✓ | With `--raster`, keep a bound on a grid line it passes by at most this fraction of the grid spacing (`0` to `1`) and half a pixel. With `0`, only the allowance for numerical errors remains. See [Raster grids](usage.md#raster-grids). |
 | `-e`, `--extent ulx uly lrx lry` | `-180 90 180 -90` | ✓ | Extent in degrees (`xmin ymax xmax ymin`). With `-u meters`, specify projected metres or use `--raster`. |
 | `-g`, `--grid xstep ystep` | `5 5` (`-u meters`: `5000 5000`) | ✓ | Grid size in degrees (metres with `-u meters`). |
 | `-r`, `--res xres yres` | `0.1 0.1` (`-u meters`: `100 100`) | ✓ | Sampling spacing used to polygonize lines, in degrees (metres with `-u meters`). Recommended range: see [Output size check](#output-size-check). |

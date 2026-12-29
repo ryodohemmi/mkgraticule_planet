@@ -18,6 +18,11 @@ Both CLIs read the raster dimensions, affine geotransform and CRS. The footprint
 follows the outer pixel edges, including rotation and shear. Pixel values, masks
 and NoData have no effect on the lines.
 
+**Changed in v2.3.1.** Python and R generate the smallest grid-aligned
+rectangle enclosing those bounds in the grid's units. Lines extend across
+the full rectangle, including the corners outside a rotated raster.
+Version 2.3.0 clipped the lines to the raster outline.
+
 ```sh
 mkgraticule --raster moon.tif --dry-run moon.gpkg
 mkgraticule -raster moon.tif -g 1 1 -r 0.1 0.1 -m 5 5 --metadata -q moon.gpkg
@@ -33,13 +38,31 @@ mkgraticule --raster south_pole.tif -u meters -g 10000 10000 polar.gpkg
   transform. A compound CRS supplies its horizontal component. A bound CRS
   supplies its source grid. Warp GCP-only or RPC-only imagery to a
   georeferenced grid first.
-- Grid lines fall at multiples of `-g` measured from zero. For a small image
-  with no lines at the default spacing, reduce `-g`. The `-r` option controls
-  the spacing of vertices along each line, independently of the pixel size.
+- Grid lines fall at multiples of `-g` measured from zero. For each axis,
+  round the lower bound down to `floor(min / step) * step` and the upper
+  bound up to `ceil(max / step) * step`. A bound already on a grid line
+  stays there. Even a raster inside one cell gets the surrounding lines.
+- A bound that passes a grid line by at most 0.1% of the grid spacing also
+  stays on that line. A tile ending at 60.0005° gets a grid up to 60° with
+  `-g 5 5`, 60.1° with `-g 0.1 0.1` and 60.001° with `-g 0.001 0.001`.
+  The excess may never be more than half a pixel, so all pixel centers stay
+  inside the grid. Change the fraction with `--raster-tolerance FRACTION`
+  (0 to 1, default 0.001). Setting the fraction to `0` disables this tolerance.
+  A small allowance remains for floating-point and coordinate transformation
+  errors. For example, with `-g 1 1 -rtol 0`, an eastern edge at
+  1.0000000001° on a 10-pixel tile starting at 0° still gives a grid ending at 1°.
+  If a raster is one pixel wide or high and a grid line runs through the
+  middle of that pixel, the grid extends to the next line on both sides.
+- With longitude 21.5° to 31.5°, latitude 0.5° to 10.5° and `-g 1 1`,
+  the output has 12 meridians from 21° through 32° and 12 parallels from
+  0° through 11°. Each meridian spans 0° to 11° and each parallel spans
+  21° to 32°. The same rule applies to projected metres with `-u meters`.
+  The `-r` option controls vertex spacing. Explicit `-srs -e` bounds keep
+  their previous behavior.
 - Degree grids stop at 360° longitude. A 350° to 370° raster gets lines only
   from 350° to 360°. A 0° to 370° raster gets the original 0° to 360° grid
   once. Neither case wraps the excess onto 0° to 10°. Both CLIs warn when
-  a candidate parallel or meridian would extend beyond 360°, including in
+  the raster extends beyond 360°, including in
   `--dry-run`. A raster lying entirely at or beyond 360° has no usable width
   and generation stops. Latitude stays within ±90°.
 - The 360° edge remains at 360° in the geometry and carries `lon=0`.
@@ -48,31 +71,49 @@ mkgraticule --raster south_pole.tif -u meters -g 10000 10000 polar.gpkg
   label 170°E. A west-positive IAU grid labels positive longitude 7° as
   7°W. See [Output fields](output-fields.md) for the label conventions.
 - Geographic, equirectangular and Mercator grids follow the raster's longitude
-  placement across map seams. For a north-up global map rounded to whole pixels,
-  the outer grid lines can snap to the image edges by up to half a pixel when
-  both ends of an axis match the global limits within that tolerance. When all
-  four edges match the 0° to 360°, −90° to 90° globe within this tolerance,
+  placement across map seams. Grid lines stay on their grid coordinates
+  even if a global map was rounded to whole pixels. When all
+  four edges match the 0° to 360°, −90° to 90° globe within half a pixel,
   rounding alone does not trigger the longitude warning.
-- For other projections, the program inverse-projects samples from all four
-  edges. A footprint containing a projected pole uses all longitudes. If part
-  of an edge is outside the projection domain, interior samples and a margin
-  help estimate the visible range. When the entire border is outside the
-  domain, the program considers a global grid before clipping.
-- Lines are clipped in raster coordinates. Projection gaps can split a line
-  into several features with the same `row_no`. The preview estimates candidate
-  lines before clipping. Use a finer `-r` for strongly curved projected lines.
-- `--metadata` records the raster filename, dimensions and six GDAL transform
-  coefficients along with the CRS and candidate extent.
+- For other projections, the program inverse-projects positions along the
+  outline of the raster and searches between them for the outermost latitudes
+  and longitudes, then rounds outward in degrees before projecting the lines.
+  A footprint containing a projected pole uses
+  all longitudes. A tile with the pole on its edge or corner uses only the
+  longitudes it covers. Projection gaps can split a line into several
+  features with the same `row_no`. Use a finer `-r` for strongly curved lines.
+- Sinusoidal, Mollweide, Robinson, conic and similar maps are cut open 180°
+  from the central meridian. The grid stays on the raster's side of the cut
+  and stops at the edge of the map. For a central meridian of 0°, a raster at
+  the left edge starts at −180° and one at the right edge ends at 180°, even
+  if the spacing does not divide 180. A whole map with central meridian 100°
+  runs from −80° to 280°.
+- `--dry-run` shows the rounded extent and estimates lines before projection.
+  `--metadata` records this extent together with the original raster filename,
+  dimensions and six GDAL transform coefficients.
 
 ### Raster coverage limits
 
+- Geographic bounds for nonlinear projections come from a numerical search
+  along the outline of the usable part of the raster, including the limb of
+  a partially visible disk. The search assumes that this part is a single
+  area without holes. Maps with further cuts, such as Interrupted Goode
+  Homolosine, can fall outside that assumption. Raster areas beyond the edge
+  of the map are ignored. If no position can be inverse-projected, generation
+  stops. If only the outer half of the outermost pixels is usable, the
+  tolerance is not applied.
+- Only projectable segments are written. A line crossing the limb of a disk
+  can stop up to one sampling interval (`-r`) short of it.
+- The pole and longitude limits can truncate an outer interval if the
+  spacing does not divide the limit evenly. If rounding would exceed one
+  longitude cycle, the unrounded longitude bounds are retained.
+- Mercator places the poles at infinity. If a latitude bound would round to
+  within 0.000001° of a pole, the meridians stop at the raster edge instead.
+  A global Web Mercator
+  raster with `-g 5 5` gets parallels from −85° to 85°.
 - For a raster wider than 360°, the grid covers at most one longitude cycle.
   For example, a −10° to 370° raster uses 0° to 360°, omitting both the
   portion west of 0° and the portion east of 360°.
-- Outside equirectangular and Mercator projections, a parallel can stop up
-  to one longitude sampling interval (the first value of `-r`) short of the
-  map seam. A meridian on the seam may appear on only one side. This affects
-  projections such as Mollweide, Robinson, sinusoidal and cylindrical equal-area.
 - In cylindrical equal-area projections, no grid is drawn more than 180°
   from the central meridian. For a spherical map with radius R, central
   meridian 0°, standard parallel 0°, zero false easting and X from 0 to 2πR,
@@ -114,7 +155,7 @@ files, asks no confirmation questions, and opens no Quick View window, even with
 The estimate is before reprojection and excludes attributes, indexes and storage
 overhead. It cannot predict which features will collapse or fail reprojection.
 Python's near-global projection-domain check applies to manually specified extents.
-Raster grids clip valid projected segments to the template footprint. For PLY, an existing
+For PLY, an existing
 input mesh path and valid CLI options are required, but the mesh is not loaded,
 ray casting is not performed, and output geometry/size are not estimated.
 

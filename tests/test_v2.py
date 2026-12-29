@@ -35,7 +35,7 @@ class V2Tests(unittest.TestCase):
     def test_raster_api(self):
         raster = self.directory / "rotated.tif"
         ds = gdal.GetDriverByName("GTiff").Create(str(raster), 10, 10, 1)
-        ds.SetGeoTransform((0, 1, 1, 10, 1, -1))
+        ds.SetGeoTransform((0.5, 1, 1, 10, 1, -1))
         crs = osr.SpatialReference()
         crs.SetFromUserInput("IAU_2015:30100")
         ds.SetSpatialRef(crs)
@@ -46,17 +46,38 @@ class V2Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "--raster"):
                 mkgraticule(output, raster=raster, **conflict)
         plan = mkgraticule(output, raster=raster, dry_run=True)
-        self.assertEqual(plan.metadata["extent"], "0 20 20 0")
+        self.assertEqual(plan.metadata["extent"], "0 20 25 0")
+        with self.assertRaisesRegex(ValueError, "raster-tolerance"):
+            mkgraticule(output, raster=raster, raster_tolerance=1.5, dry_run=True)
         self.assertFalse(output.exists())
         with patch.object(_cli, "_show_quick_view") as view:
             result = mkgraticule(output, raster=raster, qview=True)
             view.assert_called_once()
-        self.assertEqual(result.feature_counts["lines"], 6)
+        self.assertEqual(result.feature_counts["lines"], 11)
         ds = ogr.Open(str(output))
         self.assertAlmostEqual(ds.GetLayer(0).GetSpatialRef().GetSemiMajor(), 1737400)
-        for feature in ds.GetLayer(0):
-            for x, y in feature.GetGeometryRef().GetPoints():
-                self.assertLessEqual(abs(x-10) + abs(y-10), 10.000001)
+        self.assertEqual(result.metadata["extent"], plan.metadata["extent"])
+        self.assertCountEqual([f.GetGeometryRef().GetEnvelope() for f in ds.GetLayer(0)],
+                              [(x, x, 0, 20) for x in range(0, 26, 5)] +
+                              [(0, 25, y, y) for y in range(0, 21, 5)])
+
+    def test_raster_api_bounds(self):
+        sphere = "+R=1737400 +units=m +type=crs"
+        cases = [((9.9988, 0.002, 0, 1, 0, -0.01), 1, 100, "EPSG:4326", (1, 1), "9 1 10 0"),
+                 ((9.999999998, 4e-10, 0, 1, 0, -0.01), 10, 100, "EPSG:4326", (5, 1), "5 1 15 0"),
+                 ((-5e6, 2000, 0, 2e6, 0, -1000), 1000, 1000, "+proj=sinu " + sphere, (5, 5), "-180 60 -115 30"),
+                 ((1737300, 1000, 0, 20000, 0, -2000), 10, 10, "+proj=ortho +lat_0=0 " + sphere, (5, 5), "85 5 90 0")]
+        for transform, width, height, crs, grid, extent in cases:
+            with self.subTest(extent=extent):
+                raster = self.directory / "bounds.vrt"
+                ds = gdal.GetDriverByName("VRT").Create(str(raster), width, height, 1)
+                ds.SetGeoTransform(transform)
+                srs = osr.SpatialReference()
+                srs.SetFromUserInput(crs)
+                ds.SetSpatialRef(srs)
+                ds = None
+                plan = mkgraticule(self.directory / "bounds.gpkg", raster=raster, grid=grid, dry_run=True)
+                self.assertEqual(plan.metadata["extent"], extent)
 
     def test_ply_ascii_matches_previous_writer(self):
         # Near-pole wrapped line, then a line with leading and internal misses.
