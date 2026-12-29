@@ -13,7 +13,8 @@ print(phobos.output_path, phobos.vertex_count)
 ~~~
 
 ~~~text
-mkgraticule(outfile, *, srs=None, raster=None, format=None, grid=None, res=None, extent=None,
+mkgraticule(outfile, *, srs=None, raster=None, raster_tolerance=0.001,
+            format=None, grid=None, res=None, extent=None,
             major=None, units="degrees", layer=None, no_duplicate_endpoint=False,
             skipfailures=False, partial_reprojection=False, lat_orig=None,
             lat_sp=None, lat_sp2=None, input_mesh=None, origin=(0, 0, 0),
@@ -27,7 +28,13 @@ mkgraticule(outfile, *, srs=None, raster=None, format=None, grid=None, res=None,
 
 For a [raster grid](usage.md#raster-grids), use
 `mkgraticule("moon.gpkg", raster=Path("moon.tif"), grid=(1, 1))`.
-The raster supplies both CRS and footprint. Omit `srs` and `extent`.
+The raster supplies the CRS and outer pixel bounds. Omit `srs` and `extent`.
+From v2.3.1, each bound rounds outward to the nearest multiple of the grid
+spacing. Lines span the enclosing grid even outside the raster outline.
+A bound stays on a grid line it passes by at most `raster_tolerance` times the
+grid spacing (default `0.001`) and half a pixel. With `raster_tolerance=0`,
+only a small allowance for floating-point and coordinate transformation
+errors remains.
 
 Paths accept strings or `pathlib.Path`. Grid, resolution, extent, origin,
 and RGB values accept sequences. Their order and units match the

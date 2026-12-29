@@ -30,7 +30,7 @@ python mkgraticule_planet.py -u meters -g 100000 100000 -e -500000 500000 500000
 #
 # This software is provided "as is", without warranty of any kind.
 
-__version__ = "2.3.0"
+__version__ = "2.3.1"
 
 """Public, non-interactive planetary graticule generation."""
 from dataclasses import dataclass, field
@@ -56,7 +56,7 @@ class GraticuleResult:
 
 def mkgraticule(
     outfile: str | Path, *, srs: str | Path | None = None, raster: str | Path | None = None,
-    format: str | None = None,
+    raster_tolerance: float = 0.001, format: str | None = None,
     grid: Sequence[float] | None = None, res: Sequence[float] | None = None,
     extent: Sequence[float] | None = None, major: Sequence[float] | None = None,
     units: str = "degrees", layer: str | None = None, no_duplicate_endpoint: bool = False,
@@ -74,7 +74,9 @@ def mkgraticule(
 ) -> GraticuleResult:
     """Generate one graticule. A dry run returns the plan without writing a file.
 
-    For 2D output, raster supplies both the CRS and the clipping footprint.
+    For 2D output, raster supplies the CRS and bounds to round out to the grid.
+    A bound stays on a grid line it passes by at most raster_tolerance times the
+    grid spacing and half a pixel.
     Distances for mesh PLY use mesh units. Kernel PLY defaults to kilometres
     and planetocentric latitude. Use yes=True to approve large outputs.
     """
@@ -1521,7 +1523,13 @@ def get_args(argv=None):
     )
     parser.add_argument(
         "-raster", "--raster", type=str, metavar="PATH",
-        help="Use a raster's CRS and clip the 2D grid to its footprint. Exclusive with -srs and -e.",
+        help="Use a raster's CRS and round its bounds outward to the grid. Exclusive with -srs and -e.",
+    )
+    parser.add_argument(
+        "-rtol", "--raster-tolerance", type=float, default=0.001, metavar="FRACTION",
+        help="With --raster, keep a bound on a grid line it passes by at most this fraction of\
+            \nthe grid spacing and half a pixel (0 to 1, default: 0.001).\
+            \nUse 0 to allow only for numerical rounding and projection errors.",
     )
     parser.add_argument(
         "-e",
@@ -1671,6 +1679,8 @@ def _validate(args):
             raise ValueError("Choose either --raster or a mesh/kernel input.")
         if any(v is not None for v in (args.lat_orig, args.lat_sp, args.lat_sp2)):
             raise ValueError("Choose either --raster or -srs with projection overrides.")
+        if not 0 <= args.raster_tolerance <= 1:
+            raise ValueError(f"raster-tolerance must be a fraction from 0 to 1 (got {args.raster_tolerance}).")
     if has_kernel and (args.body is None or args.srs is not None or args.input_mesh is not None):
         raise ValueError("Kernel generation requires --body and conflicts with --srs and --input-mesh")
     if not has_kernel and any(v is not None for v in (args.body, args.ellipsoid, args.projection,
@@ -2811,7 +2821,7 @@ def _ensure_point_layer(ds_mem, point_layer, point_layer_name, srs_target):
     return point_layer
 
 def _set_longitude_fields(feat, lon, west_positive, raster):
-    # Keep grid generation and clipping in the raster's continuous coordinates.
+    # Keep grid generation in the raster's continuous coordinates.
     lon = float(lon)
     if raster and lon >= 360:
         lon %= 360
@@ -3020,11 +3030,69 @@ def _grid_geographic_crs(srs):
     return geo
 
 
-def _raster_degree_bounds(args, srs, corners):
+def _raster_lonlat(inverse, forward, coords, radius):
+    # Some projections return wrapped longitudes for positions off the map.
+    # Only positions that project back onto themselves are usable. PROJ loses
+    # about half its digits next to a pole, up to 1e-8 of the body radius.
+    ll = _raster_xy(inverse, coords)
+    back = _raster_xy(forward, ll)
+    tolerance = max(1e-6 * np.abs(coords).max(), 1e-7 * radius)
+    with np.errstate(invalid="ignore"):
+        ll[~(np.abs(back - coords).max(axis=1) <= tolerance)] = np.nan
+    return ll
+
+
+def _raster_ring(gt, width, height, inset=0.):
+    """Closed ring along the outer pixel edges, or through the outer pixel centers for inset 0.5."""
+    return np.array([gdal.ApplyGeoTransform(gt, x, y) for x, y in
+                     [(inset, inset), (width - inset, inset), (width - inset, height - inset),
+                      (inset, height - inset), (inset, inset)]])
+
+
+def _raster_bounds(args, srs, gt, width, height, inset=0.):
+    ring = _raster_ring(gt, width, height, inset)
+    if args.units == "degrees" and srs.IsProjected():
+        return _raster_degree_bounds(args, srs, ring, gt, width, height, inset)
+    (xmin, ymin), (xmax, ymax) = ring.min(axis=0), ring.max(axis=0)
+    return [xmin, ymax, xmax, ymin]
+
+
+def _round_out(low, high, inner_low, inner_high, step, slack):
+    """Grid lines enclosing low..high. Lines up to the inner bounds are close enough.
+
+    slack covers floating-point error only.
+    """
+    def line_below(bound, inner):
+        line = np.ceil((bound - slack) / step) * step
+        return line if line <= inner + slack else line - step
+
+    low = line_below(low, inner_low)
+    high = -line_below(-high, -inner_high)
+    # Both edges can reach the same line, such as one through the middle of a
+    # single pixel. Enclose the raster rather than favor one side.
+    return (low, high) if low < high else (low - step, high + step)
+
+
+def _seam_longitude(srs, forward):
+    """Central meridian of a projection that is cut open 180 degrees away from it."""
+    center = _get_projection_center_lat_lon(srs)[1] or 0.
+    lat = np.arange(-80., 81., 10.)
+    # A west-positive CRS can state the parameter with the opposite sign.
+    for lon in (center, -center):
+        lon = 180. - (180. - lon) % 360
+        west, near, east = (_raster_xy(forward, np.column_stack((np.full(len(lat), x), lat)))
+                            for x in (lon - 180 + 1e-6, lon - 180 + 2e-6, lon + 180 - 1e-6))
+        with np.errstate(invalid="ignore"):
+            if (np.linalg.norm(east - west, axis=1) > 1000 * np.linalg.norm(near - west, axis=1)).any():
+                return lon
+    return None
+
+
+def _raster_degree_bounds(args, srs, ring, gt, width, height, inset):
+    """Geographic bounds of the ring, or None if no part of it can be inverse-projected."""
     geographic = _grid_geographic_crs(srs)
     inverse = osr.CoordinateTransformation(srs, geographic)
     forward = osr.CoordinateTransformation(geographic, srs)
-    footprint = args.footprint
     # Cylindrical x is affine in longitude. Calibrate in native map units
     # so PROJ's longitude wrap cannot move a vertex to another map sheet.
     method = srs.GetAttrValue("PROJECTION") or ""
@@ -3035,8 +3103,8 @@ def _raster_degree_bounds(args, srs, corners):
         if not np.isfinite(step) or step == 0:
             raise ValueError("Cannot determine the raster longitude scale.")
         args.cylinder = (center, ref[0, 0], step)
-        lon = center + (corners[:, 0] - ref[0, 0]) / step
-        y = corners[:, 1]
+        lon = center + (ring[:, 0] - ref[0, 0]) / step
+        y = ring[:, 1]
         if method == "Equirectangular":
             poles = _raster_xy(forward, np.array([[center, -90.], [center, 90.]]))
             y = np.clip(y, *sorted(poles[:, 1]))
@@ -3046,43 +3114,144 @@ def _raster_degree_bounds(args, srs, corners):
             raise ValueError("Cannot determine the raster latitude range.")
         return [lon.min(), lat.max(), lon.max(), lat.min()]
 
-    t = np.arange(257)[:, None] / 256
-    border = np.vstack([a + t * (b - a) for a, b in zip(corners, corners[1:])])
-    ll = _raster_xy(inverse, border)
-    valid = np.isfinite(ll).all(axis=1)
-    padding = np.zeros(2)
-    if not valid.all():
-        # Sample inside partial disks, preserving a margin for curved limbs.
-        # A fully enclosed disk has no usable perimeter.
-        if not valid.any():
-            return [-180., 90., 180., -90.]
-        u, v = np.mgrid[0:1:33j, 0:1:33j].reshape(2, -1, 1)
-        inner = corners[0] + u * (corners[1] - corners[0]) + v * (corners[3] - corners[0])
-        interior = _raster_xy(inverse, inner)
-        jumps = np.diff(ll[valid], axis=0)
-        if len(jumps):
-            jumps[:, 0] = (jumps[:, 0] + 180) % 360 - 180
-            padding = np.max(np.abs(jumps), axis=0)
-        ll = np.vstack([ll[valid], interior[np.isfinite(interior).all(axis=1)]])
-    lon = np.unwrap(ll[:, 0], period=360)
-    west, east = lon.min() - padding[0], lon.max() + padding[0]
-    south, north = ll[:, 1].min() - padding[1], ll[:, 1].max() + padding[1]
+    args.seam = seam = _seam_longitude(srs, forward)
+
+    def lonlat(coords):
+        return _raster_lonlat(inverse, forward, coords, srs.GetSemiMajor())
+
+    # Latitude and longitude have no extremum inside the usable part of the
+    # raster except at a pole, so follow the outline of that part.
+    def ring_points(t):
+        i = np.floor(t).astype(int) % 4
+        return ring[i] + (t % 1)[:, None] * (ring[i + 1] - ring[i])
+
+    t = np.arange(1024) / 256
+    inverse_gt = gdal.InvGeoTransform(gt)
+    # Find a usable position to search from if parts of the ring are off the
+    # map. Also sample the point on each edge nearest the projection center.
+    # A narrow limb can fall entirely between regular samples, even on a
+    # sheared raster where clamping pixel coordinates misses the disk.
+    fraction = np.arange(33) / 32
+    u, v = np.meshgrid(*(inset + (n - 2 * inset) * fraction for n in (width, height)))
+    u, v = u.ravel(), v.ravel()
+    lat, lon = _get_projection_center_lat_lon(srs)
+    x, y = _raster_xy(forward, np.array([[lon or 0., lat or 0.]]))[0]
+    if np.isfinite([x, y]).all():
+        edges = np.diff(ring, axis=0)
+        length2 = (edges * edges).sum(axis=1)
+        along = (([x, y] - ring[:-1]) * edges).sum(axis=1)
+        fraction = np.divide(along, length2, out=np.zeros(4), where=length2 > 0)
+        t = np.unique(np.append(t, (np.arange(4) + fraction.clip(0, 1)) % 4))
+        x, y = gdal.ApplyGeoTransform(inverse_gt, x, y)
+        u = np.append(u, np.clip(x, inset, width - inset))
+        v = np.append(v, np.clip(y, inset, height - inset))
+    mesh = np.column_stack((gt[0] + u * gt[1] + v * gt[2], gt[3] + u * gt[4] + v * gt[5]))
+    mesh = np.vstack([mesh, ring_points(t)])
+    mesh = mesh[np.isfinite(lonlat(mesh)).all(axis=1)]
+    if not len(mesh):
+        return None
+    anchor = mesh[np.linalg.norm(mesh - mesh.mean(axis=0), axis=1).argmin()]
+
+    def outline(t):
+        """Positions along the ring, moved toward the anchor onto the edge of the map."""
+        xy = ring_points(t)
+        ll = lonlat(xy)
+        bad = np.flatnonzero(~np.isfinite(ll).all(axis=1))
+        if len(bad):
+            ray = xy[bad] - anchor
+            low, size = np.zeros(len(bad)), 1.
+            for _ in range(13):
+                size /= 16
+                s = low[:, None] + size * np.arange(1, 16)
+                ok = lonlat((anchor + s[..., None] * ray[:, None]).reshape(-1, 2))
+                ok = np.isfinite(ok).all(axis=1).reshape(s.shape)
+                low += size * np.logical_and.accumulate(ok, axis=1).sum(axis=1)
+            xy[bad] = anchor + low[:, None] * ray
+            ll[bad] = lonlat(xy[bad])
+        if seam is not None:
+            # Both edges of the map share a longitude. Use the nearer one.
+            offset = (ll[:, 0] - seam + 180) % 360 - 180
+            edge = np.flatnonzero(np.abs(offset) > 180 - 1e-6)
+            if len(edge):
+                east, west = (np.linalg.norm(_raster_xy(forward, np.column_stack(
+                    (np.full(len(edge), seam + side * (180 - 1e-9)), ll[edge, 1]))) - xy[edge], axis=1)
+                    for side in (1, -1))
+                offset[edge] = np.where(east <= west, 1, -1) * np.abs(offset[edge])
+            ll[:, 0] = seam + offset
+        for x, y in edge_poles:
+            # A pole on the outline has no longitude of its own.
+            ll[np.linalg.norm(xy - (x, y), axis=1) <= pole_radius, 0] = np.nan
+        return ll
+
+    pixel = min(np.hypot(gt[1], gt[4]), np.hypot(gt[2], gt[5]))
+    # Exclude only coordinate noise at the pole, never whole pixels of a long strip.
+    pole_radius = min(0.001 * pixel, max(1e-7, 64 * np.finfo(float).eps * np.abs(ring).max()))
+    tolerance = 2e-9 * (width + height) + 1e-15 * np.abs(ring).max() / pixel
+    edge_poles, poles, all_longitudes = [], [], False
     for pole in (-90., 90.):
         xy = _raster_xy(forward, np.array([[0., pole], [90., pole]]))
         if not np.isfinite(xy).all() or np.linalg.norm(xy[0] - xy[1]) > 1e-7:
             continue
-        point = ogr.Geometry(ogr.wkbPoint)
-        point.AddPoint_2D(*xy[0])
-        if footprint.Intersects(point):
+        u, v = gdal.ApplyGeoTransform(inverse_gt, *xy[0])
+        depth = min(u - inset, width - inset - u, v - inset, height - inset - v)
+        if depth >= -tolerance:
+            poles.append(pole)
+            if depth <= tolerance:
+                edge_poles.append(xy[0])
+            else:
+                all_longitudes = True
+
+    ll = outline(t)
+    known = np.isfinite(ll[:, 0])
+    t, ll = t[known], ll[known]
+    if not len(ll):
+        return None
+    if seam is None:
+        # Start after the largest jump, which can cross a pole on the outline.
+        jumps = np.abs((np.diff(ll[:, 0], append=ll[0, 0]) + 180) % 360 - 180)
+        t, ll = (np.roll(w, -jumps.argmax() - 1, axis=0) for w in (t, ll))
+        ll[:, 0] = np.unwrap(ll[:, 0], period=360)
+    # Collect the highest samples toward the west, north, east and south.
+    sides = ((0, -1), (1, 1), (0, 1), (1, -1))
+    peaks = []
+    for axis, sign in sides:
+        value = sign * ll[:, axis]
+        peak = np.flatnonzero((value >= np.roll(value, 1)) & (value >= np.roll(value, -1)))
+        peaks.append(peak[np.argsort(-value[peak], kind="stable")[:4]])
+    side = np.repeat(np.arange(4), [len(peak) for peak in peaks])
+    peak = np.concatenate(peaks)
+    axis, sign = np.array(sides)[side].T
+    best, at = sign * ll[peak, axis], t[peak]
+    # Longitudes across a pole are half a turn apart. Align new positions with
+    # the middle of the interval, where rounding cannot pick the wrong turn.
+    middle = (ll[:, 0].min() + ll[:, 0].max()) / 2
+    # Narrow the search around all of them at once.
+    row = np.arange(len(peak))
+    size = 1 / 256
+    for _ in range(6):
+        near = at[:, None] + size * np.arange(-8, 9) / 8
+        found = outline(near.ravel()).reshape(near.shape + (2,))
+        if seam is None:
+            found[..., 0] += 360 * np.round((middle - found[..., 0]) / 360)
+        score = np.where(np.isfinite(found[..., 0]), sign[:, None] * found[row, :, axis], -np.inf)
+        i = row, score.argmax(axis=1)
+        at = np.where(score[i] > best, near[i], at)
+        best = np.maximum(best, score[i])
+        size /= 8
+    west, north, east, south = (sign * best[side == k].max() for k, (_, sign) in enumerate(sides))
+    south, north = min([south] + poles), max([north] + poles)
+    if seam is not None:
+        if all_longitudes:
+            west, east = seam - 180, seam + 180
+    else:
+        # Prefer a single continuous interval. A region around 180 degrees fits
+        # 0..360 even if inverse projection returned negative western longitudes.
+        turn = west - ((west + 180) % 360 - 180)
+        west, east = west - turn, east - turn
+        if all_longitudes or east - west >= 360 - 1e-9:
             west, east = -180., 180.
-            south, north = min(south, pole), max(north, pole)
-    # Prefer a single continuous interval. A region around 180 degrees fits
-    # 0..360 even if inverse projection returned negative western longitudes.
-    width = east - west
-    west = (west + 180) % 360 - 180
-    east = west + width
-    if width >= 360 - 1e-9 or (west < 0 and east > 180) or east > 360:
-        west, east = -180., 180.
+        elif east > 360:
+            west, east = west - 360, east - 360
     return [float(v) for v in (west, min(north, 90.), east, max(south, -90.))]
 
 
@@ -3106,62 +3275,94 @@ def _prepare_raster(args, outfile):
     width, height = ds.RasterXSize, ds.RasterYSize
     ds = None
     srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
-    corners = np.array([gdal.ApplyGeoTransform(gt, x, y) for x, y in
-                        [(0, 0), (width, 0), (width, height), (0, height), (0, 0)]])
     ring = ogr.Geometry(ogr.wkbLinearRing)
-    for x, y in corners:
+    for x, y in _raster_ring(gt, width, height):
         ring.AddPoint_2D(x, y)
     args.footprint = ogr.Geometry(ogr.wkbPolygon)
     args.footprint.AddGeometry(ring)
     args.srs = export_wkt2_2019(srs)
-    xmin, xmax, ymin, ymax = args.footprint.GetEnvelope()
-    args.extent = [xmin, ymax, xmax, ymin]
-    args.snap = [0., 0.]
+    args.extent = _raster_bounds(args, srs, gt, width, height)
+    if args.extent is None:
+        raise ValueError("Raster has no usable coordinate extent.")
+    # Grid lines between these bounds and the outer edges are within the
+    # tolerance, which never exceeds half a pixel so all pixel centers stay inside.
+    west, north, east, south = args.extent
+    dx, dy = args.grid
+    inner_west, inner_north, inner_east, inner_south = args.extent
+    # Numerical error only: a few units in the last place of the bounds, or
+    # projection noise far below both the grid spacing and the pixel size.
+    slack_x, slack_y = (
+        max(16 * np.finfo(float).eps * max(abs(low), abs(high), step),
+            min(1e-9 * step, 1e-6 * (high - low) / (2 * max(width, height))))
+        for low, high, step in ((west, east, dx), (south, north, dy)))
+    inner = _raster_bounds(args, srs, gt, width, height, 0.5) if args.raster_tolerance else None
+    # No pixel center may be usable even if part of the outer pixels is.
+    if inner is not None:
+        inner_west, inner_north, inner_east, inner_south = inner
+        if args.units == "degrees":
+            # Compare longitudes on the same turn.
+            turn = 360 * round((west + east - inner_west - inner_east) / 720)
+            inner_west, inner_east = inner_west + turn, inner_east + turn
+        inner_west = min(inner_west, west + args.raster_tolerance * dx)
+        inner_east = max(inner_east, east - args.raster_tolerance * dx)
+        inner_south = min(inner_south, south + args.raster_tolerance * dy)
+        inner_north = max(inner_north, north - args.raster_tolerance * dy)
     if args.units == "degrees":
-        if srs.IsProjected():
-            args.extent = _raster_degree_bounds(args, srs, corners)
-        west, north, east, south = args.extent
         if not srs.IsProjected() or args.cylinder:
             # Limit the grid before estimating its size or sampling parallels.
             if west >= 360 - 1e-9:
                 raise ValueError("No usable raster longitude range at or below 360 degrees.")
-            # Check the original edges before clipping. A coarse regional
+            # Check the original edges before rounding. A coarse regional
             # raster can overshoot 360 by less than half a pixel too.
             rounded_globe = (
                 not gt[2] and not gt[4]
                 and max(abs(west), abs(east - 360)) <= (east - west) / (2 * width)
                 and max(abs(south + 90), abs(north - 90)) <= (north - south) / (2 * height)
             )
-            if east > 360 + 1e-9 and not rounded_globe:
-                dx, dy = args.grid
-                last = np.floor(east / dx + 1e-9) * dx
-                parallel = np.ceil(max(-90., south) / dy - 1e-9) <= np.floor(min(90., north) / dy + 1e-9)
-                if parallel or last > 360 + 1e-9:
-                    _emit("WARNING: Raster extends beyond 360 degrees longitude. "
-                          "No grid will be generated beyond 360 degrees.", file=sys.stderr)
+            if inner_east > 360 + 1e-9 and not rounded_globe:
+                _emit("WARNING: Raster extends beyond 360 degrees longitude. "
+                      "No grid will be generated beyond 360 degrees.", file=sys.stderr)
             east = min(east, 360.)
-            # Only near-global edges qualify for a half-pixel rounding allowance.
-            if not gt[2] and not gt[4]:
-                dx, dy = (east-west)/(2*width), (north-south)/(2*height)
-                for left in (-180., 0.):
-                    if abs(west-left) <= dx and abs(east-left-360) <= dx:
-                        west, east = left, left + 360
-                        args.snap[0] = abs(gt[1])/2
-                if abs(south+90) <= dy and abs(north-90) <= dy:
-                    south, north = -90., 90.
-                    args.snap[1] = abs(gt[5])/2
             if east - west > 360:
                 west = 0. if west + east >= 180 else -180.
                 east = west + 360
         args.extent = list(map(float, (west, min(90., north), east, max(-90., south))))
     if args.extent[0] >= args.extent[2] or args.extent[3] >= args.extent[1]:
         raise ValueError("Raster has no usable coordinate extent.")
+    # Use the same bounds for previews, metadata and output.
+    west, north, east, south = args.extent
+    xmin, xmax = _round_out(west, east, inner_west, inner_east, dx, slack_x)
+    ymin, ymax = _round_out(south, north, inner_south, inner_north, dy, slack_y)
+    if args.units == "degrees":
+        left, right = (-np.inf, 360.) if args.seam is None else (args.seam - 180, min(args.seam + 180, 360.))
+        # A map limit can collapse a snapped interval. Retry just that axis
+        # without snapping, also preserving full turns.
+        if max(left, xmin) >= min(right, xmax) or xmax - xmin < 360 - 1e-9 <= east - west:
+            xmin, xmax = _round_out(west, east, west, east, dx, slack_x)
+        xmin, xmax = max(left, xmin), min(right, xmax)
+        if xmax - xmin > 360 + 1e-9:
+            xmin, xmax = west, east
+
+        def limit_latitude(low, high):
+            if (srs.GetAttrValue("PROJECTION") or "").startswith("Mercator_"):
+                # At or within 1e-6 degrees of a pole, stop at the raster edge.
+                return (south if low <= -90 + 1e-6 else low, north if high >= 90 - 1e-6 else high)
+            return max(-90., low), min(90., high)
+
+        ymin, ymax = limit_latitude(ymin, ymax)
+        if ymin >= ymax:
+            ymin, ymax = limit_latitude(*_round_out(south, north, south, north, dy, slack_y))
+    if xmin >= xmax or ymin >= ymax:
+        raise ValueError("Raster has no usable coordinate extent.")
+    # Adding zero turns -0.0 into 0.0.
+    args.extent = [float(v) + 0. for v in (xmin, ymax, xmax, ymin)]
     args.details.update(mode="raster", raster=os.path.basename(args.raster),
-                        raster_size=[width, height], raster_geotransform=list(gt))
+                        raster_size=[width, height], raster_geotransform=list(gt),
+                        raster_tolerance=args.raster_tolerance)
     _emit(f"Reference raster: {args.raster}")
 
 
-def _projected_runs(coords, transform, cylinder):
+def _projected_runs(coords, transform, cylinder, seam=None):
     if cylinder:
         center, x0, step = cylinder
         # Obtain y on the central meridian even for unwrapped longitudes.
@@ -3171,6 +3372,10 @@ def _projected_runs(coords, transform, cylinder):
             raise ValueError("Cannot project the raster grid in this latitude range.")
         yield xy
         return
+    if seam is not None:
+        # PROJ can place both edges of the map on the same side. Stay just inside.
+        lon = np.clip(coords[:, 0], seam - 180 + 1e-9, seam + 180 - 1e-9)
+        coords = np.column_stack((lon, coords[:, 1]))
     xy = _raster_xy(transform, coords)
     valid = np.isfinite(xy).all(axis=1)
     # A projection seam can have finite coordinates on both sides. A forward
@@ -3188,52 +3393,14 @@ def _projected_runs(coords, transform, cylinder):
 
 
 def _store_grid_line(args, layer, feat, coords, transform=None):
-    if args.raster is None and transform is None:
-        runs = [coords]
-    elif transform is None:
-        runs = [np.asarray(coords)]
-    else:
-        runs = _projected_runs(np.asarray(coords), transform, args.cylinder)
+    runs = [coords] if transform is None else _projected_runs(np.asarray(coords), transform, args.cylinder, args.seam)
     for run in runs:
-        if args.raster is not None:
-            limits = np.array(args.footprint.GetEnvelope()).reshape(2, 2)
-            for axis, (lo, hi) in enumerate(limits):
-                values = run[:, axis]
-                eps = 1e-12 * max(abs(lo), abs(hi), 1.)
-                # Shift only outlying values back to the nearest pixel edge.
-                tol = max(args.snap[axis], eps)
-                values[(values < lo) & (values >= lo-tol)] = lo
-                values[(values > hi) & (values <= hi+tol)] = hi
         line = ogr.Geometry(ogr.wkbLineString)
         for x, y in run:
             line.AddPoint_2D(float(x), float(y))
-        if args.raster is not None:
-            if not (args.footprint.Contains(line) or args.footprint.Boundary().Contains(line)):
-                line = args.footprint.Intersection(line)
-        for part in _joined_grid_lines(line):
-            feat.SetFID(-1)
-            feat.SetGeometry(part)
-            layer.CreateFeature(feat)
-
-
-def _joined_grid_lines(geometry):
-    """Undo GEOS noding at coincident edges without joining separate runs."""
-    parts = [part for kind, part in _geom_parts(geometry)
-             if kind == ogr.wkbLineString and not part.IsEmpty()]
-    # Clipping a closed parallel can leave one arc split at its start vertex.
-    if len(parts) > 1 and parts[-1].GetPoint_2D(parts[-1].GetPointCount() - 1) == parts[0].GetPoint_2D(0):
-        parts.insert(0, parts.pop())
-    joined = None
-    for part in parts:
-        if joined is not None:
-            if joined.GetPoint_2D(joined.GetPointCount() - 1) == part.GetPoint_2D(0):
-                for index in range(1, part.GetPointCount()):
-                    joined.AddPoint_2D(*part.GetPoint_2D(index))
-                continue
-            yield joined
-        joined = part.Clone()
-    if joined is not None:
-        yield joined
+        feat.SetFID(-1)
+        feat.SetGeometry(line)
+        layer.CreateFeature(feat)
 
 
 def _check_meters_units(args):
@@ -3605,7 +3772,8 @@ def _print_dry_run(args, outfile, fmt_key, srs=None):
     if srs is not None:
         args.details["crs_wkt"] = export_wkt2_2019(srs)
         _emit(export_pretty_wkt(srs))
-    _emit(f"Extent (xmin ymax xmax ymin): {' '.join(map(str, args.extent))}")
+    extent = (f"{v:.15g}" for v in args.extent) if args.raster is not None else map(str, args.extent)
+    _emit(f"Extent (xmin ymax xmax ymin): {' '.join(extent)}")
     _emit(f"Grid: {args.grid}; resolution: {args.res}; major: {args.major}")
     if fmt_key == "ply":
         if args.axes is not None:
@@ -3646,7 +3814,7 @@ def _execute(args):
     fmt = _resolve_output_format(args.outfile, args.format)[0]
     args.result = GraticuleResult(Path(args.outfile), fmt)
     args.axes = None
-    args.cylinder = None
+    args.cylinder = args.seam = None
     args.details = {}
     with ExitStack() as stack:
         token = _output_state.set((args.verbose, args.result.warnings))
@@ -3899,8 +4067,6 @@ def _run(args, outfile):
     if args.raster is not None:
         latitudes = _meter_ticks(ymin, ymax, ystep)
         longitudes = _meter_ticks(xmin, xmax, xstep)
-        if not (latitudes.size or longitudes.size):
-            raise RuntimeError("No grid line falls inside the raster. Try a smaller -g interval.")
     else:
         latitudes = np.arange(ymin, ymax + 1e-12, ystep, dtype=float)
         longitudes = np.arange(xmin, xmax + 1e-12, xstep, dtype=float)
@@ -4039,8 +4205,7 @@ def _run(args, outfile):
             
             pt.FlattenTo2D()
             feat.SetGeometry(pt)
-            if args.raster is None or args.footprint.Intersects(pt):
-                point_layer.CreateFeature(feat)
+            point_layer.CreateFeature(feat)
             
             feat = None
             row += 1
@@ -4100,8 +4265,7 @@ def _run(args, outfile):
 
             pt.FlattenTo2D()
             feat.SetGeometry(pt)
-            if args.raster is None or args.footprint.Intersects(pt):
-                point_layer.CreateFeature(feat)
+            point_layer.CreateFeature(feat)
             feat = None
             row += 1
             continue

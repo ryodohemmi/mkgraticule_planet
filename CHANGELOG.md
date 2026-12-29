@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-29
+
+### Changed
+
+- Python and R now round raster bounds outward to the nearest grid lines in degrees or projected metres. Lines span the enclosing grid without clipping to the raster. For example, a raster spanning 21.5° to 31.5° with `-g 1 1` gets meridians from 21° through 32°. Dry runs and generation records use the rounded extent.
+- Raster grids retain the existing latitude, longitude and projection limits. A regional raster extending past 360° now triggers the longitude warning even when it lies between two parallels.
+- For nonlinear projections, both implementations search the outline of the usable part of the raster, including the limb of a partially visible disk, for the outermost latitudes and longitudes. Generation stops if no part of the raster has valid geographic coordinates.
+- Mercator raster grids stop at the raster edge where rounding would come within 0.000001° of a pole, including that threshold. Raster tiles with a pole on their edge or corner get only their own longitudes.
+- On maps cut open 180° from the central meridian, such as sinusoidal and Mollweide, raster grids stay on the raster's side of the cut and reach the edge of the map. Raster areas beyond that edge no longer extend the grid.
+- Add `-rtol` / `--raster-tolerance` in Python and R and `raster_tolerance=` in the Python API. A raster bound stays on a grid line it passes by at most this fraction of the grid spacing (default 0.001) and half a pixel, so a rounded pixel size no longer adds a row or column. Setting the fraction to `0` retains only the allowance for numerical errors.
+
+### Fixed
+
+- R longitude labels no longer show floating-point noise for decimal grid steps (for example `0.300000000000011°E`). They now match Python.
+- Raster previews and generation records show `0` instead of `-0`.
+
 ## [2.3.0] - 2026-12-29
 
 ### Added
