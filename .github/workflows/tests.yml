@@ -3,6 +3,9 @@ name: Tests
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'CHANGELOG.md'
+      - 'CITATION.cff'
   pull_request:
   schedule:
     # Mondays at 12:17 JST (03:17 UTC), away from the busy start of the hour.
