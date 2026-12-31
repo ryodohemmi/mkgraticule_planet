@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.4.1] - 2026-12-31
+
+### Changed
+
+- The Conda package now requires PROJ 9.8.0 or newer.
+- The documented commands for a fresh environment now request PROJ 9.8.0 or newer. The R command also installs arrow, jsonlite, Rvcg and rgl, so GeoParquet, PLY and Quick View work without further setup.
+- When PyArrow is missing or older than 21, the Python error message now shows how to install or update it with conda or pip.
+
+### Fixed
+
+- Python and R now stop before creating a degree grid in an ellipsoidal Equidistant Cylindrical CRS (EPSG method 1028) when PROJ is older than 9.8.0. The check also applies to `--raster` and `--dry-run`, and an existing output file is left unchanged. Those PROJ versions use spherical formulas without a warning and can misplace coordinates by up to about 25 km on Earth and Mars, and by thousands of kilometres on strongly flattened planets such as Jupiter and Saturn. For example, the 60° parallel in `IAU_2015:49912` was at a northing of 3573793.4 m instead of 3550352.5 m. **Regenerate affected grids made with PROJ older than 9.8.0**, whichever mkgraticule_planet version or implementation you used.
+  - Affected CRSs include `IAU_2015:49911`, `49912`, `49916`, `49917`, `39911` and `39916`, the corresponding CRSs of other flattened bodies such as `IAU_2015:59912` (Jupiter) and `69912` (Saturn), and `EPSG:4087`. PROJ strings, WKT and raster CRSs with the same method on a non-spherical ellipsoid are also affected.
+  - CRSs on a sphere, such as `IAU_2015:49910`, and grids made with `-u meters` are not affected.
+  - Generation records do not include the PROJ version. If you do not know which version made a grid, regenerate it with PROJ 9.8.0 or newer.
+
 ## [2.4.0] - 2026-12-31
 
 ### Added

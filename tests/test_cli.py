@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -915,6 +916,82 @@ class SharedCLI:
             ds = None
         self.assertAlmostEqual(*heights, places=5)
 
+    @staticmethod
+    def meridian_arc(a, inverse_flattening, latitude, planetocentric=False):
+        """Distance from the equator along the ellipsoid, integrated without PROJ."""
+        f = 1 / inverse_flattening
+        e2 = f * (2 - f)
+        phi = math.radians(latitude)
+        if planetocentric:
+            phi = math.atan(math.tan(phi) / (1 - e2))
+        n = 1000  # Simpson's rule
+        values = [(1 - e2 * math.sin(phi * i / n) ** 2) ** -1.5 for i in range(n + 1)]
+        return a * (1 - e2) * phi / n / 3 * (
+            values[0] + values[-1] + 4 * sum(values[1:-1:2]) + 2 * sum(values[2:-1:2]))
+
+    def test_equidistant_cylindrical_meridian_arc(self):
+        # Parallels must be at their true distance from the equator. Spherical
+        # formulas put 60 degrees up to 25 km too far.
+        mars, earth = (3396190, 169.894447223612), (6378137, 298.257223563)
+        self.assertAlmostEqual(self.meridian_arc(*earth, 90), 10001965.729, places=3)
+        self.assertAlmostEqual(self.meridian_arc(*mars, 60, True), 3550352.5, places=1)
+        output = self.work / "arc.gpkg"
+        for crs, ellipsoid, planetocentric in (("IAU_2015:49912", mars, True), ("IAU_2015:49911", mars, False),
+                                               ("EPSG:4087", earth, False)):
+            self.run_cli("-srs", crs, "-g", 30, 30, "-r", 10, 10, "-e", 0, 60, 60, -60, output)
+            for latitude in (-60, -30, 0, 30, 60):
+                with self.subTest(crs=crs, latitude=latitude):
+                    points = self.read_parallel(output, latitude)[1].GetPoints()
+                    expected = self.meridian_arc(*ellipsoid, latitude, planetocentric)
+                    for point in points:
+                        self.assertAlmostEqual(point[1], expected, delta=1e-3)
+                    self.assertAlmostEqual(max(abs(p[0]) for p in points), ellipsoid[0] * math.pi / 3, delta=1e-3)
+
+    def test_equidistant_cylindrical_rejects_old_proj(self):
+        srs = osr.SpatialReference()
+        srs.ImportFromEPSG(4087)
+        wkt = self.work / "no-identifiers.wkt"
+        wkt.write_text(re.sub(r',\s*ID\["[^"]+",\d+\]', "", srs.ExportToWkt(["FORMAT=WKT2_2019"])), encoding="utf-8")
+        # Entirely beyond 360 degrees, so computing the bounds first would
+        # report the longitude range instead of the PROJ version.
+        raster = self.tile((24000000, 1000, 0, 1000000, 0, -1000), 10, 10, "IAU_2015:49912")
+        output = self.work / "grid.gpkg"
+        output.write_bytes(b"original")
+        with patch.object(self, "command", self.with_proj("9.8.0")):
+            self.assertIn("longitude range", self.run_cli("--raster", raster, output, success=False))
+        extent = ("-e", 0, 60, 60, 0)
+        with patch.object(self, "command", self.with_proj("9.7.1")):
+            for options in (("-srs", "IAU_2015:49912", *extent), ("-srs", "IAU_2015:49911", *extent),
+                            ("-srs", "EPSG:4087", *extent), ("-srs", "+proj=eqc +a=3396190 +b=3376200", *extent),
+                            ("-srs", wkt, *extent), ("--raster", raster)):
+                for flags in ((), ("--dry-run",)):
+                    with self.subTest(options=options, flags=flags):
+                        log = self.run_cli(*options, "-g", 30, 30, "-r", 10, 10, *flags, output, success=False)
+                        self.assertRegex(log, r"require PROJ >= 9\.8\.0 \(found [^)]*9\.7\.1\)")
+                        # Without a version, conda can keep the old PROJ.
+                        self.assertRegex(log, r'conda install -c conda-forge (gdal|r-sf) "proj>=9\.8\.0"')
+                        self.assertEqual(output.read_bytes(), b"original")
+                        self.assertFalse(list(self.work.glob(".mkgraticule-*")))
+
+    def test_old_proj_check_is_limited_to_affected_grids(self):
+        raster = self.tile((0, 1000, 0, 10000, 0, -1000), 10, 10, "IAU_2015:49912")
+        output = self.work / "grid.gpkg"
+        degrees = ("-g", 30, 30, "-r", 10, 10, "-e", 0, 60, 60, 0)
+        meters = ("-u", "meters", "-g", 5000, 5000, "-r", 1000, 1000)
+        for version, options in (
+            # The same method on a sphere, another method, and grids without a conversion from degrees
+            ("9.7.1", ("-srs", "IAU_2015:49910", *degrees)),
+            ("9.7.1", ("-srs", "EPSG:32662", *degrees)),
+            ("9.7.1", ("-srs", "IAU_2015:49912", *meters, "-e", 0, 10000, 10000, 0)),
+            ("9.7.1", ("--raster", raster, *meters)),
+            ("9.8.0", ("-srs", "IAU_2015:49912", *degrees)),
+        ):
+            with self.subTest(version=version, options=options), \
+                 patch.object(self, "command", self.with_proj(version)):
+                self.run_cli(*options, output)
+                self.assertTrue(output.exists())
+                output.unlink()
+
     def test_legacy_iau_projected_wkt(self):
         for authority in ("IAU2000", "IAU_2000", "IAU_2009"):
             wkt = ('PROJCS["Moon EQC",GEOGCS["Moon",DATUM["Moon",SPHEROID["Moon",1737400,0]],'
@@ -1078,7 +1155,7 @@ class SharedCLI:
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
             record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
-            self.assertEqual(record["version"], "2.4.0")
+            self.assertEqual(record["version"], "2.4.1")
             self.assertIn("Moon", record["crs_wkt"])
             self.assertEqual(record["format"], "gpkg")
             self.assertEqual(record["layer"], "grid")
@@ -1552,7 +1629,7 @@ class SharedCLI:
         log = self.grid(output, "--metadata")
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
-            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.4.0")
+            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.4.1")
         self.assert_spatialite_crs(output, ["grid"], "IAU_2015", 30100)
 
     def assert_spatialite_crs(self, output, layers, authority, code):
@@ -1703,6 +1780,15 @@ class SharedCLI:
 
 
 class PythonCLI(SharedCLI):
+    def with_proj(self, version):
+        """Command that runs this CLI while osr reports another PROJ version."""
+        major, minor, micro = version.split(".")
+        return [sys.executable, "-c", (
+            "import runpy; from osgeo import osr; "
+            f"osr.GetPROJVersionMajor = lambda: {major}; "
+            f"osr.GetPROJVersionMinor = lambda: {minor}; "
+            f"osr.GetPROJVersionMicro = lambda: {micro}; {self.run_main}")]
+
     def test_legacy_iau_wkt(self):
         for authority in ("IAU2000", "IAU_2000", "IAU_2009"):
             wkt = ('GEOGCS["Moon",DATUM["Moon",SPHEROID["Moon",1737400,0]],'
@@ -1728,15 +1814,37 @@ class PythonCLI(SharedCLI):
 
 class PythonPackage(PythonCLI, unittest.TestCase):
     command = [sys.executable, "-m", "mkgraticule_planet"]
+    run_main = "runpy.run_module('mkgraticule_planet', run_name='__main__')"
 
 
 class PythonStandalone(PythonCLI, unittest.TestCase):
     command = [sys.executable, str(ROOT / "standalone/mkgraticule_planet.py")]
+    run_main = "runpy.run_path('standalone/mkgraticule_planet.py', run_name='__main__')"
 
 
 @unittest.skipUnless(R_COMMAND, "Rscript not found; set MKGRATICULE_R_COMMAND to enable R integration tests")
 class RStandalone(SharedCLI, unittest.TestCase):
     command = (R_COMMAND or []) + [str(ROOT / "standalone/mkgraticule_planet.R")]
+
+    def with_proj(self, version, reported=None):
+        """Command that runs the script while sf behaves like and reports another PROJ version."""
+        expression = ('sf_extSoftVersion <- function() '
+                      f'replace(sf::sf_extSoftVersion(), "PROJ", "{reported or version}"); ')
+        if tuple(map(int, version.split("."))) < (9, 8, 0):
+            expression += ('sf_project <- function(from, to, pts, ...) '
+                           'if (identical(to, "+proj=eqc +ellps=WGS84")) cbind(0, 6378137 * pts[, 2] * pi / 180) '
+                           'else sf::sf_project(from, to, pts, ...); ')
+        return R_COMMAND + ["-e", expression + 'source("standalone/mkgraticule_planet.R")']
+
+    def test_proj_check_uses_loaded_library(self):
+        # sf reports the PROJ version it was built with, not the one in use.
+        output = self.work / "grid.gpkg"
+        options = ("-srs", "IAU_2015:49912", "-g", 30, 30, "-r", 10, 10, "-e", 0, 60, 60, 0, output)
+        with patch.object(self, "command", self.with_proj("9.7.1", reported="9.8.0")):
+            self.assertIn("require PROJ >= 9.8.0", self.run_cli(*options, success=False))
+        self.assertFalse(output.exists())
+        with patch.object(self, "command", self.with_proj("9.8.0", reported="9.7.1")):
+            self.run_cli(*options)
 
     def test_spatialite_prj_preserves_epsg(self):
         crs = osr.SpatialReference()
@@ -1866,8 +1974,10 @@ class PythonSafety(unittest.TestCase):
         for flags in ([], ["--dry-run"]):
             argv = ["mkgraticule", "-srs", "EPSG:4326", "-e", "0", "10", "10", "0", *flags, str(output)]
             with patch.object(sys, "argv", argv), patch.dict(sys.modules, {"pyarrow": None}):
-                with self.assertRaisesRegex(RuntimeError, "requires pyarrow"):
+                with self.assertRaisesRegex(RuntimeError, "requires pyarrow") as error:
                     _cli.main()
+            self.assertIn("conda update -c conda-forge mkgraticule-planet gdal\n", str(error.exception))
+            self.assertIn('python -m pip install "pyarrow>=21"', str(error.exception))
             self.assertFalse(output.parent.exists())
 
     def test_declined_confirmation_does_not_create_directory(self):
@@ -1943,7 +2053,7 @@ class PLYTests:
             self.run_cli("-mesh", mesh, "-g", 90, 45, "-r", 30, 20, "-e", -180, 80, 180, -80,
                          "--metadata", *extra, output)
             header, body = output.read_text().split("end_header\n", 1)
-            self.assertIn("comment mkgraticule version=\"2.4.0\"", header)
+            self.assertIn("comment mkgraticule version=\"2.4.1\"", header)
             self.assertIn('comment mkgraticule grid="90 45"', header)
             for key in ("srs", "crs_wkt", "major", "layer", "qview", "yes", "dry_run"):
                 self.assertNotIn(f"comment mkgraticule {key}=", header)

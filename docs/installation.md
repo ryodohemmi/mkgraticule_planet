@@ -65,13 +65,17 @@ If you need to set up a fresh conda environment:
 
 ```sh
 # Python
-conda create -n myenv -c conda-forge gdal trimesh rtree
+conda create -n myenv -c conda-forge gdal "proj>=9.8.0" trimesh rtree
 conda activate myenv
 
 # R
-conda create -n rsf -c conda-forge r-base r-sf r-rsqlite r-dbi
+conda create -n rsf -c conda-forge r-base r-sf r-rsqlite r-dbi "proj>=9.8.0" "r-arrow>=21" r-jsonlite r-rvcg r-rgl
 conda activate rsf
 ```
+
+The R command covers 2D output, GeoParquet, PLY and Quick View. On Apple Silicon,
+conda-forge has no `r-rvcg` package. Omit it there and run
+`install.packages("Rvcg")` in R if you need PLY output.
 
 An equivalent environment file for Python PLY workflows is available at [`docs/setup/phobos-latlon-grid.yml`](https://github.com/ryodohemmi/mkgraticule_planet/blob/main/docs/setup/phobos-latlon-grid.yml):
 
@@ -97,12 +101,45 @@ conda install -c conda-forge pyembree
 ```sh
 git clone https://github.com/ryodohemmi/mkgraticule_planet.git
 cd mkgraticule_planet
-conda create -n myenv -c conda-forge gdal trimesh rtree
+conda create -n myenv -c conda-forge gdal "proj>=9.8.0" trimesh rtree
 conda activate myenv
 pip install -e .
 ```
 
 For a compact summary of conda download size and post-install environment size for both implementations, see [Conda environment size](setup/conda-env-size-summary-2026-03-17.md).
+
+## PROJ version for Equidistant Cylindrical grids
+
+Degree grids in an Equidistant Cylindrical CRS (EPSG method 1028) on a
+non-spherical ellipsoid require PROJ 9.8.0 or newer in both Python and R.
+Examples are `IAU_2015:49911`, `49912`, `49916`, `49917`, `39911`, `39916` and
+`EPSG:4087`. The same applies to PROJ strings, WKT and raster CRSs that use this
+method. Earlier PROJ versions use spherical formulas and can misplace
+coordinates by up to about 25 km on Earth and Mars, and by thousands of
+kilometres on Jupiter and Saturn, so v2.4.1 and later stop with an error.
+CRSs on a sphere, such as `IAU_2015:49910`, and `-u meters` grids work with
+earlier versions.
+
+The Conda package requires PROJ 9.8.0 or newer from v2.4.1. In an older
+environment, `conda update mkgraticule-planet` alone may stay at v2.4.0 build 0,
+which does not check the PROJ version. Check with
+`conda list "mkgraticule-planet|proj"`. If either version is too old, create a new
+environment as shown above, or request the version explicitly:
+
+```sh
+conda install -c conda-forge "mkgraticule-planet>=2.4.1"
+```
+
+For the standalone scripts, request PROJ in their environment. `conda update`
+without a version can leave the old PROJ in place.
+
+```sh
+# Python
+conda install -c conda-forge gdal "proj>=9.8.0"
+
+# R
+conda install -c conda-forge r-sf "proj>=9.8.0"
+```
 
 ## GeoParquet output
 
@@ -120,13 +157,14 @@ both packages with `conda update -c conda-forge mkgraticule-planet gdal`.
 ## R PLY output
 
 The standalone R script supports PLY output using Rvcg, without a Python runtime.
-Install Rvcg in the same R environment:
+PLY Quick View also needs rgl. The [fresh environment command](#option-2-use-standalone-scripts-directly)
+includes both. To add them to an existing R environment:
 
 ```sh
-conda install -c conda-forge r-rvcg
+conda install -c conda-forge r-rvcg r-rgl
 ```
 
-Or run `install.packages("Rvcg")` in R. Rvcg is optional for 2D GIS output and is
+Or run `install.packages(c("Rvcg", "rgl"))` in R, for example on Apple Silicon. Rvcg is optional for 2D GIS output and is
 not loaded during `--dry-run`. See [3D PLY](ply.md) for examples.
 
 ## Experimental Rust engine (v2.0)

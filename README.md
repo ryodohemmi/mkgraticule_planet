@@ -153,13 +153,17 @@ If you need to set up a fresh conda environment:
 
 ```sh
 # Python
-conda create -n myenv -c conda-forge gdal trimesh rtree
+conda create -n myenv -c conda-forge gdal "proj>=9.8.0" trimesh rtree
 conda activate myenv
 
 # R
-conda create -n rsf -c conda-forge r-base r-sf r-rsqlite r-dbi
+conda create -n rsf -c conda-forge r-base r-sf r-rsqlite r-dbi "proj>=9.8.0" "r-arrow>=21" r-jsonlite r-rvcg r-rgl
 conda activate rsf
 ```
+
+The R command covers 2D output, GeoParquet, PLY and Quick View. On Apple Silicon,
+conda-forge has no `r-rvcg` package. Omit it there and run
+`install.packages("Rvcg")` in R if you need PLY output.
 
 An equivalent environment file for Python PLY workflows is available at [`docs/setup/phobos-latlon-grid.yml`](docs/setup/phobos-latlon-grid.yml):
 
@@ -185,7 +189,7 @@ conda install -c conda-forge pyembree
 ```sh
 git clone https://github.com/ryodohemmi/mkgraticule_planet.git
 cd mkgraticule_planet
-conda create -n myenv -c conda-forge gdal trimesh rtree
+conda create -n myenv -c conda-forge gdal "proj>=9.8.0" trimesh rtree
 conda activate myenv
 pip install -e .
 ```
