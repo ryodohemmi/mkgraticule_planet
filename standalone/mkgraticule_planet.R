@@ -1222,22 +1222,76 @@ check_meters_units <- function(crs_obj, projected) {
   invisible(NULL)
 }
 
+# Tell whether PROJ uses this projection, except for the regular spherical method.
+is_equidistant_cylindrical <- function(crs) {
+  wkt <- crs$wkt
+  quoted <- gregexpr('(?:"[^"]*")+', wkt, perl = TRUE)
+  unquoted <- wkt
+  regmatches(unquoted, quoted) <- lapply(regmatches(wkt, quoted), function(s) strrep("x", nchar(s)))
+  start <- regexpr('(?s)\\bCONVERSION\\[.*?\\](?=,\\s*CS\\[|\\],\\s*DERIVINGCONVERSION\\[)', unquoted, perl = TRUE)
+  if (start < 0) return(FALSE)
+  after <- start + attr(start, "match.length")
+  conversion <- substr(wkt, start, after - 1)
+  # PROJ uses a PROJ string in the remark of this projected CRS instead of the method.
+  # Read up to its closing bracket, because other CRSs can have such a remark too.
+  brackets <- strsplit(substring(unquoted, after), "")[[1]]
+  end <- match(-1, cumsum((brackets == "[") - (brackets == "]")))
+  own <- substr(wkt, after, after + end - 1)
+  projection <- regmatches(own, regexpr(
+    '\\bREMARK\\["PROJ CRS string:(?:[^"]*?\\s)?\\+?proj\\s*=\\s*\\K[^"\\s]+', own, perl = TRUE))
+  if (length(projection)) return(projection == "eqc")
+  # The regular forms of the method and of its spherical variant (1029, formerly 9823)
+  regular <- function(name, codes) {
+    grepl(sprintf('METHOD\\["Equidistant[ _]Cylindrical%s"(?:,\\s*ID\\["EPSG",\\s*(?:%s)\\])?\\]', name, codes),
+          conversion, perl = TRUE)
+  }
+  if (regular("", "1028")) return(TRUE)
+  if (regular(" \\(Spherical\\)", "1029|9823")) return(FALSE)
+  # PROJ accepts many other names and identifiers, so compare coordinates.
+  # An unknown datum keeps GDAL from looking for grid files online.
+  datum <- 'DATUM["x",ELLIPSOID["x",6378137,298.257223563]]'
+  geographic <- paste0('GEOGCRS["x",', datum, ',CS[ellipsoidal,2],AXIS["longitude",east],AXIS["latitude",north],',
+                       'ANGLEUNIT["degree",0.0174532925199433]]')
+  projected <- paste0('PROJCRS["x",BASEGEOGCRS["x",', datum, '],', conversion,
+                      ',CS[Cartesian,2],AXIS["x",east],AXIS["y",north],LENGTHUNIT["metre",1]]')
+  if (is.na(st_crs(projected))) stop("Cannot read the projection of the output CRS.")
+  # Without keep, a point outside the projection can end the R process on Windows.
+  xy <- tryCatch(sf_project(geographic, projected, cbind(c(10, 10, 10, 20, 20), c(0, 30, 60, 0, 60)),
+                            keep = TRUE, warn = FALSE), error = function(e) NULL)
+  if (!identical(dim(xy), c(5L, 2L)) || !all(is.finite(xy))) {
+    # Many projections cannot convert all these points. Only EPSG 1028 is certain without them.
+    return(grepl('(?s)METHOD\\[.*?\\bID\\["EPSG",\\s*0*1028\\b', conversion, perl = TRUE))
+  }
+  x <- xy[, 1]
+  y <- xy[, 2]
+  # Meridians 10 and 20 degrees east are equally far apart at any latitude. Parallels are evenly
+  # spaced with the spherical formulas and follow the meridian arc with the ellipsoidal ones.
+  abs((x[5] - x[3]) - (x[4] - x[1])) < 1e-3 &&
+    (abs(y[3] - 2 * y[2] + y[1]) < 1e-3 ||
+       abs(y[2] - y[1] - 3320113.3979) < 1e-3 && abs(y[3] - y[1] - 6654072.8195) < 1e-3)
+}
+
 # Reject degree grids that PROJ < 9.8.0 would silently place with spherical formulas.
 check_equidistant_cylindrical <- function(crs) {
-  # WKT without identifiers is recognized by the method name, as PROJ does.
-  method <- '(?i)METHOD\\["(?:[^"]*",\\s*ID\\["EPSG",\\s*1028\\]|Equidistant[ _]?Cylindrical")'
-  if (crs$InvFlattening == 0 || !grepl(method, crs$wkt, perl = TRUE)) return(invisible(NULL))
+  if (crs$InvFlattening == 0) return(invisible(NULL))
   # sf_extSoftVersion() reports the PROJ version sf was built with, which can
   # differ from the loaded library. Test the formula that is really in use.
-  y <- sf_project("+proj=longlat +ellps=WGS84", "+proj=eqc +ellps=WGS84", cbind(0, 60))[2]
-  if (abs(y - 6378137 * pi / 3) < 1) {
+  y <- tryCatch(sf_project("+proj=longlat +ellps=WGS84", "+proj=eqc +ellps=WGS84", cbind(0, 60))[2],
+                error = conditionMessage)
+  matches <- function(expected) is.numeric(y) && isTRUE(abs(y - expected) < 1)
+  if (matches(6654072.8195)) return(invisible(NULL))  # Meridian arc from the equator to 60 degrees
+  if (!is_equidistant_cylindrical(crs)) return(invisible(NULL))
+  if (matches(6378137 * pi / 3)) {
     stop(sprintf(paste0(
       "Degree grids in an ellipsoidal Equidistant Cylindrical CRS require PROJ >= 9.8.0 ",
       "(found an earlier version; sf reports %s). Earlier versions use spherical formulas. ",
       'For Conda, run: conda install -c conda-forge r-sf "proj>=9.8.0"'
     ), sf_extSoftVersion()[["PROJ"]]))
   }
-  invisible(NULL)
+  stop(sprintf(paste0(
+    "Cannot verify the PROJ formulas for Equidistant Cylindrical. The test conversion returned: %s ",
+    "(sf reports PROJ %s). Check the sf and PROJ installation."
+  ), if (is.null(y)) "no result" else toString(y), sf_extSoftVersion()[["PROJ"]]))
 }
 
 # Integer multiples of step inside [vmin, vmax] (grid anchored at 0).
