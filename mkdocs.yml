@@ -1,5 +1,5 @@
 site_name: mkgraticule_planet
-site_description: Create planetary-scale graticules with multi-format labels for any GDAL/PROJ-supported CRS, exported as GeoPackage, SpatiaLite, or fitted 3D PLY.
+site_description: Create planetary-scale graticules with multi-format labels for any GDAL/PROJ-supported CRS, exported as GeoPackage, SpatiaLite, GeoParquet, or fitted 3D PLY.
 site_url: https://mkgraticule-planet.readthedocs.io/
 repo_url: https://github.com/ryodohemmi/mkgraticule_planet
 repo_name: ryodohemmi/mkgraticule_planet

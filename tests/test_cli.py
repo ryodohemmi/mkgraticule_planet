@@ -31,12 +31,14 @@ class SharedCLI:
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
 
-    def run_cli(self, *options, success=True):
+    def run_cli(self, *options, success=True, exit_code=None):
         env = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
         result = subprocess.run(self.command + list(map(str, options)), cwd=ROOT,
                                 env=env, text=True, encoding="utf-8", errors="replace",
                                 capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
-        if success:
+        if exit_code is not None:
+            self.assertEqual(result.returncode, exit_code, result.stdout + result.stderr)
+        elif success:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1019,7 +1021,7 @@ class SharedCLI:
         self.assertEqual(output.read_bytes(), b"original")
 
     def test_srs_required_for_2d_output(self):
-        cases = (("grid.gpkg", ()), ("grid.sqlite", ()), ("grid", ()),
+        cases = (("grid.gpkg", ()), ("grid.sqlite", ()), ("grid.parquet", ()), ("grid", ()),
                  ("grid.ply", ("-f", "gpkg")),
                  ("grid.gpkg", ("-f", "spatialite")),
                  ("grid.gpkg", ("-u", "meters")),
@@ -1076,7 +1078,7 @@ class SharedCLI:
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
             record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
-            self.assertEqual(record["version"], "2.3.1")
+            self.assertEqual(record["version"], "2.4.0")
             self.assertIn("Moon", record["crs_wkt"])
             self.assertEqual(record["format"], "gpkg")
             self.assertEqual(record["layer"], "grid")
@@ -1201,12 +1203,425 @@ class SharedCLI:
         self.grid(output, "-r", 0.01, 0.01, success=False)
         self.assertFalse(output.parent.exists())
 
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "GeoParquet tests require PyArrow")
+    def test_geoparquet_polar(self):
+        import pyarrow.parquet as pq
+
+        path = self.work / "moon.parquet"
+        args = ("-srs", "IAU:30135", "-g", 30, 1, "-r", 10, 1, "-e", -180, -60, 180, -90)
+        log = self.run_cli(*args, "--metadata", path)
+        self.assertIn("Saved line features: 43", log)
+        self.assertIn("Saved point features: 2", log)
+        self.assertEqual(list(self.work.iterdir()), [path])
+        with pq.ParquetFile(path) as file:
+            md = file.metadata.metadata
+            self.assertEqual(json.loads(md[b"mkgraticule_metadata"])["format"], "geoparquet")
+            geo = json.loads(md[b"geo"])
+            self.assertEqual(geo["version"], "2.0.0")
+            self.assertEqual(geo["primary_column"], "geometry")
+            col = geo["columns"]["geometry"]
+            self.assertEqual(col["encoding"], "WKB")
+            self.assertCountEqual(col["geometry_types"], ["LineString", "Point"])
+            i = file.schema.names.index("geometry")
+            self.assertEqual(file.schema.column(i).physical_type, "BYTE_ARRAY")
+            logical = json.loads(file.schema.column(i).logical_type.to_json())
+            self.assertEqual(logical["Type"], "Geometry")
+            self.assertEqual(json.loads(logical["crs"]), col["crs"])
+            self.assertEqual(col["crs"]["id"], {"authority": "IAU", "code": 30135, "version": 2015})
+            rows = file.read().to_pylist()
+        self.assertEqual(len(rows), 45)
+        self.assertEqual([row["source_layer"] for row in rows], ["grid"] * 43 + ["point"] * 2)
+        self.assertCountEqual([row["point_role"] for row in rows[-2:]], ["collapsed", "center"])
+        self.assertIsNone(rows[0]["grid_type"])
+        self.assertEqual(rows[0]["lat_ns"], "89°S")
+        reference = self.work / "moon.gpkg"
+        self.run_cli(*args, reference)
+        ds = ogr.Open(str(reference))
+        for row in rows:
+            feature = ds.GetLayerByName(row["source_layer"]).GetFeature(row["source_fid"])
+            self.assertEqual(bytes(feature.GetGeometryRef().ExportToWkb()), row["geometry"])
+            self.assertEqual(feature.items(), {k: row[k] for k in feature.keys()})
+
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "GeoParquet tests require PyArrow")
+    def test_geoparquet_lines(self):
+        import pyarrow.parquet as pq
+
+        target = self.work / "meters"
+        path = target.with_suffix(".parquet")
+        args = ("-f", "geoparquet", "-u", "meters", "-srs", "EPSG:3857",
+                "-e", -100, 100, 100, -100, "-g", 100, 100, "-r", 50, 50, "-l", "custom")
+        self.assertIn("Format: geoparquet", self.run_cli(*args, "--dry-run", target))
+        self.assertFalse(path.exists())
+        self.run_cli(*args, target)
+        with pq.ParquetFile(path) as file:
+            self.assertNotIn(b"mkgraticule_metadata", file.metadata.metadata)
+            col = json.loads(file.metadata.metadata[b"geo"])["columns"]["geometry"]
+            self.assertEqual(col["geometry_types"], ["LineString"])
+            self.assertEqual(col["bbox"], [-100, -100, 100, 100])
+            self.assertEqual(col["crs"]["id"]["code"], 3857)
+            self.assertEqual(file.read()["source_layer"].to_pylist(), ["custom"] * 6)
+        before = path.read_bytes()
+        self.grid(path, "-srs", "INVALID:999999", success=False)
+        self.assertEqual(path.read_bytes(), before)
+
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "GeoParquet tests require PyArrow")
+    def test_geoparquet_raster(self):
+        import pyarrow.parquet as pq
+
+        raster = self.raster((21.5, 1, 0, 10.5, 0, -1))
+        path = self.work / "raster.parquet"
+        self.run_cli("--raster", raster, "-g", 1, 1, "-m", 5, 5, path)
+        with pq.ParquetFile(path) as file:
+            col = json.loads(file.metadata.metadata[b"geo"])["columns"]["geometry"]
+            self.assertEqual(col["crs"]["id"]["code"], 4326)
+            self.assertEqual(col["bbox"], [21, 0, 32, 11])
+            self.assertEqual(file.metadata.num_rows, 24)
+            self.assertEqual(set(file.read()["grid_type"].to_pylist()), {"major", "minor"})
+
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "GeoParquet tests require PyArrow")
+    def test_geoparquet_custom_projection(self):
+        import pyarrow.parquet as pq
+
+        path = self.work / "custom.parquet"
+        self.grid(path, "-srs", "IAU_2015:30175", "-lo", 5, "-ls", 25, "-ls2", 55, "--metadata")
+        with pq.ParquetFile(path) as file:
+            md = file.metadata.metadata
+            crs = json.loads(md[b"geo"])["columns"]["geometry"]["crs"]
+            self.assertNotIn("id", crs)
+            for definition in (json.dumps(crs), json.loads(md[b"mkgraticule_metadata"])["crs_wkt"]):
+                saved = osr.SpatialReference()
+                saved.SetFromUserInput(definition)
+                self.assertIsNone(saved.GetAuthorityCode(None))
+                self.assertAlmostEqual(saved.GetNormProjParm("standard_parallel_1"), 25)
+
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "GeoParquet tests require PyArrow")
+    def test_projection_override_coordinates(self):
+        import pyarrow.parquet as pq
+
+        cases = (
+            ("IAU_2015:30180", "-lo", 60, "natural origin", "+proj=laea +lat_0=60 +R=1737400"),
+            ("IAU_2015:30185", "-lo", 10, "false origin", "+proj=aea +lat_0=10 +lat_1=20 +lat_2=60 +R=1737400"),
+            ("EPSG:3035", "-lo", 60, "natural origin",
+             "+proj=laea +lat_0=60 +lon_0=10 +x_0=4321000 +y_0=3210000 +ellps=GRS80"),
+            ("EPSG:3031", "-ls", -75, "standard parallel", "+proj=stere +lat_0=-90 +lat_ts=-75 +datum=WGS84"),
+            ("EPSG:32631", "-lo", 5, "natural origin",
+             "+proj=tmerc +lat_0=5 +lon_0=3 +k=0.9996 +x_0=500000 +datum=WGS84"),
+        )
+        for code, flag, value, name, proj in cases:
+            with self.subTest(code=code):
+                path = self.work / "override.parquet"
+                bottom = -80 if code == "EPSG:3031" else 30
+                self.run_cli("-srs", code, flag, value, "-e", 0, bottom + 20, 20, bottom,
+                             "-g", 10, 10, "-r", 5, 5, path)
+                with pq.ParquetFile(path) as file:
+                    col = json.loads(file.metadata.metadata[b"geo"])["columns"]["geometry"]
+                    params = col["crs"]["conversion"]["parameters"]
+                    self.assertEqual([p["value"] for p in params if p["name"] == "Latitude of " + name], [value])
+                    row = next(r for r in file.read().to_pylist() if r["lat"] == bottom and r["source_layer"] == "grid")
+                target = osr.SpatialReference()
+                target.SetFromUserInput(proj + " +units=m +type=crs")
+                source = target.CloneGeogCS()
+                source.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+                expected = osr.CoordinateTransformation(source, target).TransformPoint(0, bottom)
+                actual = ogr.CreateGeometryFromWkb(row["geometry"]).GetPoint_2D(0)
+                for got, want in zip(actual, expected):
+                    self.assertAlmostEqual(got, want, delta=1e-5)
+
+    def read_parallel(self, path, latitude):
+        if path.suffix == ".parquet":
+            import pyarrow.parquet as pq
+
+            with pq.ParquetFile(path) as file:
+                crs = json.loads(file.metadata.metadata[b"geo"])["columns"]["geometry"]["crs"]
+                saved = osr.SpatialReference()
+                saved.SetFromUserInput(json.dumps(crs))
+                row = next(r for r in file.read().to_pylist() if r["source_layer"] == "grid" and r["lat"] == latitude)
+                return saved, ogr.CreateGeometryFromWkb(row["geometry"])
+        ds = ogr.Open(str(path))
+        grid = ds.GetLayerByName("grid")
+        line = next(f.GetGeometryRef().Clone() for f in grid if f["lat"] == latitude)
+        return grid.GetSpatialRef().Clone(), line
+
+    def test_spherical_projection_on_ellipsoid(self):
+        formats = ["gpkg", "sqlite"]
+        if importlib.util.find_spec("pyarrow"):
+            formats.append("parquet")
+        for code, lat0 in (("EPSG:9311", None), ("EPSG:9311", 40), ("IGNF:MILLER", None)):
+            requested = osr.SpatialReference()
+            requested.SetFromUserInput(code)
+            if lat0 is not None:
+                definition = json.loads(requested.ExportToPROJJSON())
+                del definition["id"]
+                for param in definition["conversion"]["parameters"]:
+                    if param["name"] == "Latitude of natural origin":
+                        param["value"] = lat0
+                requested.SetFromUserInput(json.dumps(definition))
+                self.assertEqual(requested.GetNormProjParm("latitude_of_center"), lat0)
+            base = requested.CloneGeogCS()
+            base.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+            expected = osr.CoordinateTransformation(base, requested)
+            for ext in formats:
+                with self.subTest(code=code, lat0=lat0, ext=ext):
+                    path = self.work / f"grid.{ext}"
+                    override = () if lat0 is None else ("-lo", lat0)
+                    self.run_cli("-srs", code, *override, "-g", 10, 10, "-r", 5, 5,
+                                 "-e", -120, 50, -80, 20, "-y", path)
+                    saved, line = self.read_parallel(path, 20)
+                    actual = osr.CoordinateTransformation(base, saved)
+                    for i, lon in enumerate(range(-120, -79, 5)):
+                        point = line.GetPoint_2D(i)
+                        for transform in (expected, actual):
+                            x, y, _ = transform.TransformPoint(lon, 20)
+                            self.assertAlmostEqual(point[0], x, delta=1e-5)
+                            self.assertAlmostEqual(point[1], y, delta=1e-5)
+
+    def test_spherical_projection_on_sphere_gpkg(self):
+        for code, method in (("EPSG:3408", "Lambert Azimuthal Equal Area (Spherical)"),
+                             ("ESRI:102038", "Orthographic (Spherical)")):
+            for override in ((), ("-lo", 80)):
+                with self.subTest(code=code, override=override):
+                    path = self.work / "sphere.gpkg"
+                    self.run_cli("-srs", code, *override, "-g", 10, 10, "-r", 5, 5,
+                                 "-e", -80, 80, -60, 60, "-y", path)
+                    saved, line = self.read_parallel(path, 60)
+                    if override:
+                        self.assertIsNone(saved.GetAuthorityCode(None))
+                        self.assertIsNone(saved.GetAuthorityName(None))
+                    else:
+                        self.assertEqual(f"{saved.GetAuthorityName(None)}:{saved.GetAuthorityCode(None)}", code)
+                    conversion = json.loads(saved.ExportToPROJJSON())["conversion"]
+                    self.assertEqual(conversion["method"]["name"], method)
+                    if override:
+                        origin = next(p for p in conversion["parameters"] if p["name"] == "Latitude of natural origin")
+                        self.assertEqual(origin["value"], 80)
+                    base = saved.CloneGeogCS()
+                    base.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+                    transform = osr.CoordinateTransformation(base, saved)
+                    for i, lon in enumerate(range(-80, -59, 5)):
+                        x, y, _ = transform.TransformPoint(lon, 60)
+                        self.assertAlmostEqual(line.GetX(i), x, delta=1e-5)
+                        self.assertAlmostEqual(line.GetY(i), y, delta=1e-5)
+
+    def test_spherical_projection_moon_gpkg(self):
+        path = self.work / "moon.gpkg"
+        self.run_cli("-srs", "IAU_2015:30180", "-lo", 60, "-g", 10, 10, "-r", 5, 5,
+                     "-e", 0, 80, 20, 60, path)
+        saved, line = self.read_parallel(path, 60)
+        self.assertEqual(saved.GetAuthorityName(None), "IAU")
+        self.assertEqual(saved.GetAuthorityCode(None), "30180")
+        self.assertEqual(saved.GetInvFlattening(), 0)
+        self.assertEqual(saved.GetNormProjParm("latitude_of_center"), 60)
+        self.assertAlmostEqual(line.GetY(0), 0, delta=1e-5)
+
+    def test_orthographic_spherical(self):
+        cases = [("gpkg", 90), ("gpkg", 84), ("sqlite", 84)]
+        if importlib.util.find_spec("pyarrow"):
+            cases.append(("parquet", 84))
+        for ext, lat0 in cases:
+            with self.subTest(ext=ext, lat0=lat0):
+                path = self.work / f"north{lat0}.{ext}"
+                override = () if lat0 == 90 else ("-lo", lat0)
+                self.run_cli("-srs", "ESRI:102035", *override, "-g", 10, 10, "-r", 5, 5,
+                             "-e", 0, 90, 20, 60, path)
+                saved, line = self.read_parallel(path, 60)
+                self.assertEqual(saved.GetAuthorityCode(None), "102035" if lat0 == 90 else None)
+                base = saved.CloneGeogCS()
+                base.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+                transform = osr.CoordinateTransformation(base, saved)
+                # Spherical orthographic uses the WGS 84 semi-major axis as its radius.
+                radius = 6378137
+                phi, origin = math.radians(60), math.radians(lat0)
+                for index, lon in ((0, 0), (line.GetPointCount() - 1, 20)):
+                    lam = math.radians(lon)
+                    x = radius * math.cos(phi) * math.sin(lam)
+                    y = radius * (math.cos(origin) * math.sin(phi)
+                                  - math.sin(origin) * math.cos(phi) * math.cos(lam))
+                    for actual in (line.GetPoint_2D(index), transform.TransformPoint(lon, 60)):
+                        self.assertAlmostEqual(actual[0], x, delta=1e-5)
+                        self.assertAlmostEqual(actual[1], y, delta=1e-5)
+
+    def test_geographic_grad_preserves_output(self):
+        path = self.work / "existing.gpkg"
+        path.write_bytes(b"original")
+        log = self.run_cli("-srs", "EPSG:4807", "-g", 10, 10, "-r", 5, 5, "-e", 0, 60, 20, 40,
+                           "-y", path, exit_code=1)
+        self.assertIn("Use a degree-based geographic CRS or a projected CRS", log)
+        self.assertEqual(path.read_bytes(), b"original")
+        self.assertEqual(list(self.work.iterdir()), [path])
+
+    def test_geographic_grad_dry_run(self):
+        path = self.work / "preview.gpkg"
+        log = self.run_cli("-srs", "EPSG:4807", "--dry-run", path, exit_code=1)
+        self.assertIn("Geographic output CRS must use degrees", log)
+        self.assertFalse(list(self.work.iterdir()))
+
+    def test_geographic_grad_raster(self):
+        raster = self.raster((0, 2, 0, 60, 0, -2), "EPSG:4807")
+        path = self.work / "raster.gpkg"
+        for flags in ((), ("--dry-run",)):
+            with self.subTest(flags=flags):
+                log = self.run_cli("--raster", raster, "-g", 10, 10, "-r", 5, 5, *flags, path, exit_code=1)
+                self.assertIn("Geographic output CRS must use degrees", log)
+                self.assertFalse(path.exists())
+                self.assertFalse(list(self.work.glob(".mkgraticule-*")))
+
+    def test_geographic_degree_spelling(self):
+        wkt = ('GEOGCS["Custom sphere",DATUM["Custom",SPHEROID["Sphere",1737400,0]],'
+               'PRIMEM["Greenwich",0],UNIT["Degree",0.0174532925199433]]')
+        path = self.work / "degrees.gpkg"
+        log = self.run_cli("-srs", wkt, "-g", 10, 10, "-r", 5, 5, "-e", 0, 60, 20, 40, path)
+        self.assertEqual(self.assert_counts(path, log), (6, 0))
+
+    def test_projection_override_grad(self):
+        path = self.work / "paris.gpkg"
+        self.run_cli("-srs", "EPSG:27572", "-lo", 45, "-g", 1, 1, "-r", 0.5, 0.5,
+                     "-e", 0, 50, 4, 46, path)
+        ds = ogr.Open(str(path))
+        srs = ds.GetLayerByName("grid").GetSpatialRef()
+        self.assertAlmostEqual(srs.GetNormProjParm("latitude_of_origin"), 45)
+        self.assertAlmostEqual(srs.GetProjParm("latitude_of_origin"), 50)
+        center = next(iter(ds.GetLayerByName("point")))
+        self.assertEqual(center["lat"], 45)
+        self.assertEqual(center["lat_ns"], "45°N")
+        self.assertAlmostEqual(center.GetGeometryRef().GetY(), 2200000, places=5)
+        # Inverse projection returns grads relative to the Paris prime meridian.
+        base = srs.CloneGeogCS()
+        base.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        inverse = osr.CoordinateTransformation(srs, base)
+        line = next(f for f in ds.GetLayerByName("grid") if f["lat"] == 46)
+        lon, lat, _ = inverse.TransformPoint(*line.GetGeometryRef().GetPoint_2D(0))
+        self.assertAlmostEqual(lon * 0.9, 0)
+        self.assertAlmostEqual(lat * 0.9, 46)
+
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "GeoParquet tests require PyArrow")
+    def test_projection_override_mixed_units(self):
+        import pyarrow.parquet as pq
+
+        # Keep the base CRS and origin in degrees, with a distinct unit for each parallel.
+        crs = osr.SpatialReference()
+        crs.SetFromUserInput("+proj=lcc +lat_0=5 +lat_1=18 +lat_2=45 +R=1737400 +type=crs")
+        wkt = crs.ExportToWkt(["FORMAT=WKT2_2019"])
+        degree = 'ANGLEUNIT["degree",0.0174532925199433]'
+        for parallel, value, replacement in (
+            ("1st", 18, '20,ANGLEUNIT["grad",0.0157079632679489]'),
+            ("2nd", 45, '0.7853981633974483,ANGLEUNIT["radian",1]'),
+        ):
+            prefix = f'PARAMETER["Latitude of {parallel} standard parallel",'
+            self.assertIn(prefix + str(value) + "," + degree, wkt)
+            wkt = wkt.replace(prefix + str(value) + "," + degree, prefix + replacement)
+        definition = self.work / "mixed.wkt"
+        definition.write_text(wkt, encoding="utf-8")
+        path = self.work / "mixed.parquet"
+        self.run_cli("-srs", definition, "-lo", 10, "-ls", 27, "-ls2", 60,
+                     "-g", 5, 5, "-e", 0, 10, 10, 0, path)
+        with pq.ParquetFile(path) as file:
+            saved = json.loads(file.metadata.metadata[b"geo"])["columns"]["geometry"]["crs"]
+        target = osr.SpatialReference()
+        target.SetFromUserInput(json.dumps(saved))
+        proj = dict(token.split("=", 1) for token in target.ExportToProj4().split() if "=" in token)
+        for key, angle in (("+lat_0", 10), ("+lat_1", 27), ("+lat_2", 60)):
+            self.assertAlmostEqual(float(proj[key]), angle)
+
+    def test_projection_override_fixed_origin(self):
+        for code, value, ext in (("IAU_2015:30135", -80, "gpkg"), ("IAU_2015:30190", 20, "sqlite"),
+                                 ("EPSG:3857", 7, "gpkg"), ("EPSG:3395", 7, "gpkg")):
+            with self.subTest(code=code):
+                output = self.work / ("grid." + ext)
+                output.write_bytes(b"original")
+                log = self.run_cli("-srs", code, "-lo", value, "-g", 30, 10, "-r", 10, 10,
+                                   "-e", -180, -60, 180, -90 if value < 0 else -80, "-y", output, success=False)
+                self.assertIn("--lat-orig", log)
+                self.assertEqual(output.read_bytes(), b"original")
+                self.assertFalse(list(self.work.glob(".mkgraticule-*")))
+
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "GeoParquet tests require PyArrow")
+    def test_geoparquet_exact_bounds(self):
+        import pyarrow.parquet as pq
+
+        path = self.work / "world.parquet"
+        self.run_cli("-srs", "EPSG:3857", "-g", 30, 10, "-r", 10, 10, "-e", -180, 80, 180, -80, "-skipf", path)
+        with pq.ParquetFile(path) as file:
+            col = json.loads(file.metadata.metadata[b"geo"])["columns"]["geometry"]
+            coords = [pt for wkb in file.read()["geometry"].to_pylist() if wkb
+                      for pt in ogr.CreateGeometryFromWkb(wkb).GetPoints()]
+        x, y = zip(*coords)
+        self.assertEqual(col["bbox"], [min(x), min(y), max(x), max(y)])
+
     def test_spatialite(self):
         output = self.work / "grid.sqlite"
         log = self.grid(output, "--metadata")
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
-            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.3.1")
+            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.4.0")
+        self.assert_spatialite_crs(output, ["grid"], "IAU_2015", 30100)
+
+    def assert_spatialite_crs(self, output, layers, authority, code):
+        with closing(sqlite3.connect(output)) as con:
+            rows = con.execute(
+                "SELECT f_table_name, auth_name, auth_srid, srtext FROM geometry_columns "
+                "JOIN spatial_ref_sys USING (srid) ORDER BY f_table_name"
+            ).fetchall()
+        self.assertEqual([row[0] for row in rows], layers)
+        expected = osr.SpatialReference()
+        expected.SetFromUserInput(f"{authority}:{code}")
+        for _, name, auth_srid, wkt in rows:
+            self.assertEqual((name.upper(), auth_srid), (authority, code))
+            self.assertTrue(wkt.startswith(("GEOGCRS[", "GEODCRS[", "PROJCRS[")), wkt)
+            saved = osr.SpatialReference()
+            saved.ImportFromWkt(wkt)
+            self.assertTrue(saved.IsSame(expected), wkt)
+            self.assertEqual(saved.GetAuthorityCode(None), str(code))
+
+    def test_spatialite_polar_crs(self):
+        output = self.work / "moon30135.sqlite"
+        log = self.run_cli("-srs", "IAU:30135", "-g", 30, 1, "-r", 10, 1,
+                           "-e", -180, -60, 180, -90, output)
+        self.assertEqual(self.assert_counts(output, log), (43, 2))
+        self.assert_spatialite_crs(output, ["grid", "point"], "IAU_2015", 30135)
+        # QGIS's SpatiaLite provider can report zero features if the extents are lost.
+        with closing(sqlite3.connect(output)) as con:
+            self.assertEqual(con.execute(
+                "SELECT f_table_name, row_count FROM geometry_columns_statistics "
+                "WHERE extent_min_x IS NOT NULL ORDER BY f_table_name"
+            ).fetchall(), [("grid", 43), ("point", 2)])
+        # SpatiaLite's legacy SRID inspection functions cannot parse WKT2 alone.
+        ds = gdal.OpenEx(str(output), gdal.OF_VECTOR)
+        rows = ds.ExecuteSQL(
+            "SELECT SridIsProjected(srid), SridGetAxis_1_Name(srid), SridGetSpheroid(srid) "
+            "FROM geometry_columns WHERE f_table_name = 'grid'"
+        )
+        try:
+            row = rows.GetNextFeature()
+            self.assertEqual(row.GetField(0), 1)
+            self.assertTrue(row.GetField(1))
+            self.assertIn("Moon", row.GetField(2))
+        finally:
+            ds.ReleaseResultSet(rows)
+
+    def test_spatialite_meter_crs(self):
+        output = self.work / "meters.sqlite"
+        self.run_cli("-u", "meters", "-srs", "IAU_2015:30135", "-e", -100, 100, 100, -100,
+                     "-g", 100, 100, "-r", 50, 50, output)
+        self.assert_spatialite_crs(output, ["grid"], "IAU_2015", 30135)
+
+    def test_spatialite_epsg_crs(self):
+        output = self.work / "earth.sqlite"
+        self.grid(output, "-srs", "EPSG:4326")
+        self.assert_spatialite_crs(output, ["grid"], "EPSG", 4326)
+
+    def test_spatialite_custom_projection(self):
+        output = self.work / "custom.sqlite"
+        self.grid(output, "-srs", "IAU_2015:30175", "-lo", 5, "-ls", 25, "-ls2", 55)
+        with closing(sqlite3.connect(output)) as con:
+            name, wkt = con.execute(
+                "SELECT auth_name, srtext FROM geometry_columns JOIN spatial_ref_sys USING (srid)"
+            ).fetchone()
+        self.assertNotEqual(name.upper(), "IAU_2015")
+        self.assertTrue(wkt.startswith("PROJCRS["))
+        saved = osr.SpatialReference()
+        saved.ImportFromWkt(wkt)
+        self.assertIsNone(saved.GetAuthorityCode(None))
+        self.assertAlmostEqual(saved.GetNormProjParm("standard_parallel_1"), 25)
 
     def test_format_override_default_extension(self):
         for name in ("grid", "grid.db"):
@@ -1323,6 +1738,46 @@ class PythonStandalone(PythonCLI, unittest.TestCase):
 class RStandalone(SharedCLI, unittest.TestCase):
     command = (R_COMMAND or []) + [str(ROOT / "standalone/mkgraticule_planet.R")]
 
+    def test_spatialite_prj_preserves_epsg(self):
+        crs = osr.SpatialReference()
+        crs.ImportFromEPSG(3031)
+        prj = self.work / "polar.prj"
+        prj.write_text(crs.ExportToWkt(["FORMAT=WKT1_ESRI"]), encoding="utf-8")
+        output = self.work / "polar.sqlite"
+        self.run_cli("-srs", prj, "-g", 90, 10, "-r", 10, 10, "-e", -180, -60, 180, -90, output)
+        ds = ogr.Open(str(output))
+        self.assertEqual(ds.GetLayerByName("grid").GetSpatialRef().GetAuthorityCode(None), "3031")
+
+    def test_spatialite_invalid_point_srid(self):
+        output = self.work / "broken.sqlite"
+        output.write_bytes(b"original")
+        expression = """
+            st_write <- function(obj, dsn, layer, ...) {
+                sf::st_write(obj, dsn, layer = layer, ...)
+                if (layer == "point") {
+                    con <- dbConnect(SQLite(), dsn)
+                    on.exit(dbDisconnect(con))
+                    dbExecute(con, "UPDATE geometry_columns SET srid=0 WHERE f_table_name='point'")
+                }
+            }
+            source("standalone/mkgraticule_planet.R")
+        """
+        with patch.object(self, "command", R_COMMAND + ["-e", expression]):
+            log = self.run_cli("-srs", "IAU:30135", "-g", 90, 10, "-r", 10, 10,
+                               "-e", -180, -60, 180, -90, output, success=False)
+        self.assertIn("SRID", log)
+        self.assertEqual(output.read_bytes(), b"original")
+
+    def test_geoparquet_missing_arrow(self):
+        expression = ('requireNamespace <- function(package, ...) '
+                      'if (package == "arrow") FALSE else base::requireNamespace(package, ...); '
+                      'source("standalone/mkgraticule_planet.R")')
+        output = self.work / "nested" / "grid.parquet"
+        with patch.object(self, "command", R_COMMAND + ["-e", expression]):
+            for flags in ((), ("--dry-run",)):
+                self.assertIn("requires arrow", self.grid(output, *flags, success=False))
+                self.assertFalse(output.parent.exists())
+
     def test_without_terminal_information(self):
         output = self.work / "grid.gpkg"
         with patch.dict(os.environ, {"TERM": "", "COLUMNS": ""}):
@@ -1389,6 +1844,31 @@ class PythonSafety(unittest.TestCase):
     run_cli = SharedCLI.run_cli
     assert_counts = SharedCLI.assert_counts
     command = PythonPackage.command
+
+    def test_spatialite_invalid_point_srid(self):
+        output = self.work / "broken.sqlite"
+        output.write_bytes(b"original")
+        update = _cli._update_output_crs
+
+        def corrupt(path, *args):
+            with closing(sqlite3.connect(path)) as con, con:
+                con.execute("UPDATE geometry_columns SET srid=0 WHERE f_table_name='point'")
+            update(path, *args)
+
+        argv = "mkgraticule -srs IAU:30135 -g 90 10 -r 10 10 -e -180 -60 180 -90".split()
+        with patch.object(sys, "argv", argv + [str(output)]), patch.object(_cli, "_update_output_crs", corrupt):
+            with self.assertRaisesRegex(RuntimeError, "SRID"):
+                _cli.main()
+        self.assertEqual(output.read_bytes(), b"original")
+
+    def test_geoparquet_missing_arrow(self):
+        output = self.work / "nested" / "grid.parquet"
+        for flags in ([], ["--dry-run"]):
+            argv = ["mkgraticule", "-srs", "EPSG:4326", "-e", "0", "10", "10", "0", *flags, str(output)]
+            with patch.object(sys, "argv", argv), patch.dict(sys.modules, {"pyarrow": None}):
+                with self.assertRaisesRegex(RuntimeError, "requires pyarrow"):
+                    _cli.main()
+            self.assertFalse(output.parent.exists())
 
     def test_declined_confirmation_does_not_create_directory(self):
         output = self.work / "nested" / "grid.gpkg"
@@ -1463,7 +1943,7 @@ class PLYTests:
             self.run_cli("-mesh", mesh, "-g", 90, 45, "-r", 30, 20, "-e", -180, 80, 180, -80,
                          "--metadata", *extra, output)
             header, body = output.read_text().split("end_header\n", 1)
-            self.assertIn("comment mkgraticule version=\"2.3.1\"", header)
+            self.assertIn("comment mkgraticule version=\"2.4.0\"", header)
             self.assertIn('comment mkgraticule grid="90 45"', header)
             for key in ("srs", "crs_wkt", "major", "layer", "qview", "yes", "dry_run"):
                 self.assertNotIn(f"comment mkgraticule {key}=", header)

@@ -2,7 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.4.0] - 2026-12-31
+
+### Added
+
+- Python and R write [GeoParquet 2.0.0](https://geoparquet.org/releases/v2.0.0/) with `.parquet` or `-f geoparquet`. One file holds grid lines and optional point features, their source layers and feature IDs, and the CRS in PROJJSON. `--metadata` adds the generation record to the file metadata.
+
+### Fixed
+
+- Python and R now reject geographic output CRSs with angular units other than degrees, including those supplied by `--raster`. Earlier versions stored degree values in the CRS's native units, so a line labeled 40°N in EPSG:4807 was at 36°N. **Regenerate these grids from v2.3.1 or earlier** using a degree-based geographic CRS or a projected CRS.
+- Python now applies latitude overrides to the intended projection parameters. Earlier versions could silently use the original latitude even when the log reported the override. **Regenerate affected grids made with Python v2.3.1 or earlier** in either of these cases.
+  - You used `-lo` with Lambert Azimuthal Equal Area, Albers Equal Area, Azimuthal Equidistant (including Modified Azimuthal Equidistant), Equidistant Conic, Bonne or Orthographic (Spherical).
+  - You used `-ls` with Polar Stereographic (variant B).
+- Python and R now preserve the projection method and radius for Orthographic (Spherical) (`ESRI:102035`), Lambert Azimuthal Equal Area (Spherical) (`EPSG:9311`, including `EPSG:2163` when GDAL maps it to `EPSG:9311`) and Miller (`IGNF:MILLER` and `IGNF:WGS84MILLGP`). This affects spherical projections defined on a non-spherical ellipsoid. **Regenerate the following grids made with v2.3.1 or earlier.**
+  - **Python** — Regenerate grids for all three methods, even without `-lo`. The coordinates could differ from the requested projection.
+  - **R** — Regenerate SpatiaLite grids for all three methods, all Miller GeoPackages, and Orthographic (Spherical) or Lambert Azimuthal Equal Area (Spherical) GeoPackages made with `-lo`. The saved CRS could disagree with the coordinates.
+- For `EPSG:3408`, `EPSG:3409`, `ESRI:102038`, `ESRI:103879` and `ESRI:103880`, which use these methods on a sphere, GeoPackages written with `-lo` now omit the original CRS identifier. The coordinates are unchanged, so this correction alone does not require regeneration. GeoPackages for IAU CRSs such as `IAU_2015:30180` still keep the original identifier.
+- Python and R now convert `-lo`, `-ls` and `-ls2` from degrees to each projection parameter's angular unit. **Regenerate grids made with the R script in v2.3.1 or earlier** if you used these overrides with parameters in grads or other non-degree units. For example, `-srs EPSG:27572 -lo 45` now sets the origin to 50 grads (45°). The earlier R script used 45 grads (40.5°).
+- Python and R now position degree-based grid lines and label the projection center in degrees when the underlying geographic CRS uses grads. Regenerate these projected grids from v2.3.1 or earlier in either implementation, even if the saved latitude of origin was correct.
+- Python and R reject invalid `-lo` values for polar stereographic (variant A) and Mercator projections with a fixed equatorial origin. For grids made with such values, check the intended projection and regenerate the output with valid parameters. The saved CRS could disagree with the coordinates.
+- SpatiaLite export now stops before replacing the destination if any layer lacks a valid SRID. Importing a projection file without a CRS identifier preserves an existing EPSG definition.
+- SpatiaLite output preserves IAU 2015 CRS identifiers and WKT2 for QGIS, including the auxiliary CRS information. A modified projection no longer claims the original authority code.
 
 ## [2.3.1] - 2026-12-30
 

@@ -3,7 +3,7 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18864189.svg)](https://doi.org/10.5281/zenodo.18864189)
 [![Licence](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-Create planetary-scale graticules with multi-format labels for any **GDAL/PROJ-supported CRS** — exported as **GeoPackage**, **SpatiaLite**, or fitted **3D PLY**.
+Create planetary-scale graticules with multi-format labels for any **GDAL/PROJ-supported CRS** — exported as **GeoPackage**, **SpatiaLite**, **GeoParquet**, or fitted **3D PLY**.
 
 A Python library and CLI for generating graticules from a CRS, georeferenced raster, shape mesh or SPICE text kernels.
 
@@ -22,61 +22,7 @@ See [Installation](#installation) for environment setup and standalone usage.
 
 Full documentation: https://mkgraticule-planet.readthedocs.io/
 
-## Raster grids in v2.3.1
-
-Python and R use the raster CRS and round the outer pixel bounds out to the
-nearest multiples of the grid spacing. A raster spanning 21.5° to 31.5° with
-`-g 1 1` gets all 12 meridians from 21° through 32°. Parallels run from
-21° to 32°. This replaces the footprint clipping in v2.3.0. A bound past a
-grid line by at most 0.1% of the spacing and half a pixel stays on that line
-(`--raster-tolerance`).
-
-```sh
-mkgraticule --raster moon.tif --dry-run moon.gpkg
-mkgraticule -raster moon.tif -g 1 1 -q moon.gpkg
-Rscript standalone/mkgraticule_planet.R --raster moon.tif -g 1 1 moon-r.gpkg
-```
-
-Use `-r` for line sampling resolution. Omit `-srs` and `-e` with `--raster`.
-Degree grids stop at 360° longitude. For a 350° to 370° raster, the grid
-covers 350° to 360° and the CLI warns about the omitted portion.
-See [Raster grids](docs/usage.md#raster-grids) for projected and polar examples.
-
-## New in v2.1
-
-`-q` / `--qview` opens a 3D view of the graticule centerlines after saving a
-PLY file in Python or R. The v2.1.1 Conda package includes Matplotlib for
-Quick View and the experimental Rust engine for mesh-based PLY output.
-
-~~~sh
-conda install -c conda-forge mkgraticule-planet=2.1.1
-mkgraticule -q shape-grid.ply -mesh phobos.obj --ray-engine rust
-~~~
-
-See the [Quick View guide](docs/quick-view.md) for plotting setup
-and [Rust engine installation](docs/installation.md#experimental-rust-engine-v20)
-for other installation methods.
-
-## New in v2.0
-
-These examples require v2.0 or later.
-
-~~~sh
-mkgraticule phobos.ply -kgen --body PHOBOS
-mkgraticule phobos.gpkg -kgen --body PHOBOS --ellipsoid biaxial --projection "+proj=eqc +lon_0=180"
-~~~
-
-~~~python
-from mkgraticule_planet import mkgraticule
-
-result = mkgraticule("phobos.ply", kernel_generic=True, body=401, grid=(10, 10))
-~~~
-
-Kernel generation works offline with the bundled NAIF PCK or local `-k` files.
-Standalone Python supports the kernel and mesh CLI. Standalone R supports
-CRS and mesh generation using its own R stack. See the [Python API](docs/python-api.md),
-[kernel guide](docs/kernels.md), [validation](docs/v2-validation.md) and
-[third-party notices](THIRD_PARTY_NOTICES.md).
+See the [changelog](CHANGELOG.md) for release notes.
 
 ## Table of Contents
 
@@ -105,12 +51,15 @@ CRS and mesh generation using its own R stack. See the [Python API](docs/python-
 ## Features
 
 * Supports **IAU 2015 planetary coordinate systems**
-  * QGIS-friendly output suitable for map production: label fields allow immediate graticule labeling, and CRS metadata ([`definition_12_063`](https://www.geopackage.org/spec/#gpkg_spatial_ref_sys_cols_crs_wkt)) ensures that IAU coordinate systems are correctly recognized when the GeoPackage is loaded in QGIS (GeoPackage only).
+  * QGIS can use the label fields directly. For standard IAU 2015 CRSs, the output stores WKT2:2019 in GeoPackage [`definition_12_063`](https://www.geopackage.org/spec/#gpkg_spatial_ref_sys_cols_crs_wkt) or SpatiaLite `spatial_ref_sys.srtext`. SpatiaLite also records `IAU_2015` in `auth_name`.
 * Generates degree-based latitude/longitude graticules even when the output CRS is a metre-based projected CRS
-* GeoPackage and SpatiaLite output
+* Generate grids from a [georeferenced raster](docs/usage.md#raster-grids) with `--raster`. Python and R round its bounds outward to the grid spacing.
+* Write GeoPackage or SpatiaLite layers, or save lines and points together in a [single GeoParquet 2.0.0 file](docs/usage.md#single-file-geoparquet).
+* Generate graticules offline from [SPICE text kernels](docs/kernels.md) with the Python CLI or [Python API](docs/python-api.md).
 * Fitted 3D PLY (Python or R) output for OBJ/mesh shape models
 * Optional metre-based mode `-u/--units meters`: writes a planar easting/northing grid directly in a metre-based projected CRS (no reprojection)
-* Quick View `-q/--qview`: opens a window showing the whole grid right after the file is written
+* Preview 2D grids and 3D PLY centerlines with [Quick View](docs/quick-view.md) (`-q`) in Python or R.
+* Accelerate Python mesh fitting with the optional [Rust engine](docs/installation.md#experimental-rust-engine-v20).
 * Compatible with **GDAL 3.x**
 * Two CLI implementations for GIS and fitted 3D output:
   * Python version for [GDAL](https://github.com/OSGeo/gdal)-centric workflows (conda-forge / standalone)
@@ -169,7 +118,7 @@ conda activate myenv
 
 The Conda package includes the Rust and `trimesh`/`rtree` engines for Python mesh PLY. Install `embreex` with pip in the same environment to make Embree available to `--ray-engine auto`.
 
-Starting with v2.1.1, the Conda package includes Matplotlib for [Quick View](docs/quick-view.md) (`-q/--qview`). The viewer requires an interactive display.
+The Conda package includes Matplotlib for [Quick View](docs/quick-view.md) (`-q/--qview`). The viewer requires an interactive display.
 
 #### Option 2: Use standalone scripts directly
 
@@ -269,7 +218,10 @@ For the rationale behind the graticule-generation workflow and a comparison with
 
 ### QGIS 4.x compatibility
 
-GeoPackage output from `mkgraticule_planet` has been tested for normal operation through QGIS 3.44. The files are expected to remain readable in [QGIS 4.0](https://changelog.qgis.org/en/version/4.0/) and later, but they have not yet been fully validated with these releases. QGIS 4.0 was released on 6 March 2026.
+QGIS **3.44.8 LTR** and **4.4.0** opened the lunar south polar SpatiaLite
+samples and recognized `IAU_2015:30135` in the single-file
+[GeoParquet 2.0.0](https://geoparquet.org/releases/v2.0.0/) sample.
+See the [QGIS checks and file layout](docs/design/notes.md#qgis-4x-compatibility).
 
 ### Planetary CRS caveats in QGIS 4.x
 
@@ -291,7 +243,7 @@ That conversion may lose or degrade metadata, field names, encoding information,
 
 GeoJSON is also not supported as a primary output format because RFC 7946 GeoJSON is defined for geographic coordinates in WGS 84 / CRS84, and support for alternative coordinate reference systems was removed from the specification. That is a poor fit for planetary coordinate systems based on IAU definitions: writing Mars, Moon, or other planetary coordinates as ordinary GeoJSON could incorrectly imply Earth-based WGS 84 coordinates, or produce non-standard GeoJSON that different software may interpret inconsistently.
 
-For this reason, the 2D GIS outputs focus on formats that preserve CRS information more explicitly: GeoPackage (`.gpkg`) for most users and SpatiaLite (`.sqlite`) for SQLite-based spatial workflows.
+For this reason, the 2D GIS outputs focus on formats that preserve CRS information more explicitly: GeoPackage (`.gpkg`), SpatiaLite (`.sqlite`) and GeoParquet (`.parquet`).
 
 ## Usage
 
@@ -316,7 +268,8 @@ mkgraticule --metadata -g 10 10 -srs IAU_2015:30100 moon.gpkg
 
 Both options are also available in the standalone Python and R scripts. Metadata
 recording is off by default. With `--metadata`, GeoPackage and SpatiaLite store a
-`mkgraticule_metadata` key/value table; PLY stores header comments.
+`mkgraticule_metadata` key/value table. GeoParquet stores the same record as JSON
+in the file metadata. PLY stores header comments.
 See [output safety and generation records](docs/usage.md#output-safety-and-generation-records).
 
 Existing output files are still replaced automatically, including all their layers.
@@ -353,6 +306,7 @@ The output format is auto-detected from the file extension:
 | --------- | ------ |
 | `.gpkg` (default) | GeoPackage |
 | `.sqlite` / `.sqlite3` / `.spatialite` | SpatiaLite |
+| `.parquet` | [GeoParquet 2.0.0](https://geoparquet.org/releases/v2.0.0/) with lines and points in one file |
 | `.ply` | Fitted 3D PLY (Python or R) |
 
 To override auto-detection, use `-f/--format`:
@@ -509,7 +463,7 @@ Add `-q/--qview` to open a window showing the whole grid right after the output 
 mkgraticule -q -g 10 10 -srs IAU_2015:30100 moon_graticule.gpkg
 ```
 
-- Python: uses [Matplotlib](https://matplotlib.org/), included in Conda builds starting with v2.1.1. If Matplotlib or an interactive display is unavailable, the command prints a warning and keeps the output file.
+- Python: uses [Matplotlib](https://matplotlib.org/), included in the Conda package. If Matplotlib or an interactive display is unavailable, the command prints a warning and keeps the output file.
 - R: uses base graphics (a window on Windows, macOS and X11).
 - For PLY, rotate and zoom the graticule centerlines after saving an edge or tube file. R uses the optional `rgl` package for this 3D view. See the [Quick View guide](docs/quick-view.md) for examples and setup.
 
@@ -622,6 +576,8 @@ mkgraticule -srs ESRI:54009 \
 ![Earth graticule example](docs/earth_graticule_example.png)
 
 ## Output fields
+
+For GeoParquet, see the [combined schema and source fields](docs/output-fields.md#geoparquet).
 
 ### Main graticule layer
 

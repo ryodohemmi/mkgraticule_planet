@@ -11,6 +11,7 @@ identical binary output or identical geometries near projection-domain limits.
 | SPICE text kernels and analytic PLY | Package and standalone Python | — |
 | Optional Rust mesh backend | Experimental, requires `mkgraticule-ray` | — |
 | GeoPackage / SpatiaLite | Yes | Yes |
+| [Single-file GeoParquet 2.0.0](usage.md#single-file-geoparquet) | PyArrow ≥ 21 | arrow ≥ 21 and jsonlite |
 | 2D target CRS | `-srs`, `--raster` or kernel | `-srs` or `--raster` |
 | [Raster bounds](usage.md#raster-grids) | Round outward to the grid | Round outward to the grid |
 | Degree-based graticules and projected metre grids | Yes | Yes |
@@ -20,7 +21,7 @@ identical binary output or identical geometries near projection-domain limits.
 | Collapsed-feature and projection-center point layer | Yes | Yes |
 | Quick View (`-q`) | Matplotlib for 2D and PLY, included in Conda from v2.1.1 | Base graphics for 2D, optional `rgl` for PLY |
 | Preview (`--dry-run`) | Yes; PLY checks options and mesh path only | Same |
-| Optional generation records (`--metadata`) | SQLite table / PLY comments | SQLite table / PLY comments |
+| Optional generation records (`--metadata`) | SQLite table / Parquet metadata / PLY comments | SQLite table / Parquet metadata / PLY comments |
 | Preserve previous output if generation fails | Yes | Yes |
 | Counts read back from saved 2D output | Yes | Yes |
 | Skip failed features (`-skipf`) | Yes | Yes |

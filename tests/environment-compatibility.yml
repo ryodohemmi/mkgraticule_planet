@@ -7,6 +7,9 @@ dependencies:
   - setuptools>=77.0.3
   - numpy
   - gdal
+  - pyarrow>=21
+  - r-arrow>=21
+  - r-jsonlite
   - proj>=9.9.0
   - trimesh
   - rtree

@@ -1,6 +1,6 @@
 # Usage
 
-GeoPackage and SpatiaLite output require a CRS, including for `--dry-run`.
+GeoPackage, SpatiaLite and GeoParquet output require a CRS, including for `--dry-run`.
 Use `-s` / `-srs` / `--srs`, a reference raster, or [Python kernel options](kernels.md).
 Missing or blank CRS values stop
 before creating directories or replacing output. To retain the previous Moon
@@ -13,7 +13,7 @@ The program never guesses the old meaning of `-s` from the presence of a value.
 
 ## Raster grids
 
-Use a georeferenced raster as a template for a GeoPackage or SpatiaLite grid.
+Use a georeferenced raster as a template for a GeoPackage, SpatiaLite or GeoParquet grid.
 Both CLIs read the raster dimensions, affine geotransform and CRS. The footprint
 follows the outer pixel edges, including rotation and shear. Pixel values, masks
 and NoData have no effect on the lines.
@@ -167,6 +167,8 @@ mkgraticule --metadata -g 10 10 -m 30 30 -srs IAU_2015:30100 moon.gpkg
 
 Off by default. With `--metadata`, GeoPackage and SpatiaLite contain a plain
 SQLite table named `mkgraticule_metadata` with `key` and `value` text columns.
+GeoParquet stores the same record as a JSON object under the file metadata
+key `mkgraticule_metadata`. The required CRS information is always written.
 The record includes the tool version, implementation, UTC timestamp, original
 command arguments, output format, CRS, effective grid/resolution/extent/major
 settings, projection parameter overrides and endpoint de-duplication setting.
@@ -226,6 +228,7 @@ The output format is auto-detected from the file extension:
 | --------- | ------ |
 | `.gpkg` (default) | GeoPackage |
 | `.sqlite` / `.sqlite3` / `.spatialite` | SpatiaLite |
+| `.parquet` | [GeoParquet 2.0.0](https://geoparquet.org/releases/v2.0.0/) with lines and points in one file |
 | `.ply` | Fitted 3D PLY (Python or R) |
 
 To override auto-detection, use `-f/--format`:
@@ -237,6 +240,38 @@ python mkgraticule_planet.py -f spatialite ... out.db
 The `-e` option specifies the geographic extent in the order: `xmin ymax xmax ymin` ("ullr" style). With `-u meters` it is given in projected metres instead (see [Metre-based grids](metre-grids.md)).
 
 All options are listed in the [CLI reference](cli-reference.md).
+
+### Single-file GeoParquet
+
+Use `.parquet` or `-f geoparquet` to write [GeoParquet 2.0.0](https://geoparquet.org/releases/v2.0.0/).
+Install the [Arrow dependencies](installation.md#geoparquet-output) for the implementation you use.
+
+```sh
+mkgraticule -srs IAU:30135 moon.parquet -g 30 1 -e -180 -60 180 -90
+Rscript standalone/mkgraticule_planet.R -srs IAU:30135 moon-r.parquet -g 30 1 -e -180 -60 180 -90
+```
+
+Each command writes one file with 43 lines and two coincident points at the
+lunar south pole. Filter on `source_layer` to select `grid` or `point`.
+The [field guide](output-fields.md#geoparquet) explains how the attributes
+are combined. In QGIS, select both geometry types when prompted to load
+the lines and points separately. See [QGIS compatibility](design/notes.md#qgis-4x-compatibility).
+
+The exporter stages a temporary GeoPackage beside the destination, builds the
+Arrow table in memory and checks the Parquet row count before replacing the
+destination. Allow space for both files during export.
+
+### Opening SpatiaLite files in QGIS
+
+In QGIS 3.44, open **Data Source Manager → SpatiaLite**, create a connection to
+the `.sqlite` file and leave **Also list tables with no geometry** unchecked.
+Click **Connect** to list the grid and its companion point layer, if present.
+This filter also hides the optional `mkgraticule_metadata` table.
+
+If you open the file directly, select just `grid` and `point` if present.
+With a custom layer name, select `<name>` and `<name>_point` instead.
+QGIS may also list SpatiaLite's `data_licenses` and
+`KNN2` tables. Leave these in the database.
 
 ## Basic example
 

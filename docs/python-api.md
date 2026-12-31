@@ -36,6 +36,7 @@ grid spacing (default `0.001`) and half a pixel. With `raster_tolerance=0`,
 only a small allowance for floating-point and coordinate transformation
 errors remains.
 
+Use a `.parquet` filename or `format="geoparquet"` for [single-file GeoParquet](usage.md#single-file-geoparquet).
 Paths accept strings or `pathlib.Path`. Grid, resolution, extent, origin,
 and RGB values accept sequences. Their order and units match the
 [CLI reference](cli-reference.md). `kernel` accepts a path or an ordered
@@ -49,7 +50,7 @@ effective mesh backend. Inapplicable counts and engines are `None`. Dry
 runs return the plan and metadata without counts. The remaining fields
 are `output_format`, `elapsed_seconds`, `timings`, `metadata`, and
 `warnings`. `metadata=True` also saves the record in the output file.
-SQLite and PLY store record values as text. The result exposes structured
+SQLite, GeoParquet and PLY store record values as text. The result exposes structured
 kernel provenance and mesh counts.
 
 Invalid settings raise `ValueError`. File access may raise `OSError`, and

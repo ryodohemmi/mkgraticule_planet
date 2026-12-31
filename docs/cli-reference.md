@@ -10,13 +10,13 @@ mkgraticule [options] outfile
 
 | Option | Default | R | Description |
 | ------ | ------- | - | ----------- |
-| `outfile` | — | ✓ | Output filename. If no extension is given, `.gpkg` is appended. |
-| `-f`, `--format` | auto | ✓ | `gpkg`, `spatialite` or `ply`. Auto-detected from the extension if omitted. |
+| `outfile` | — | ✓ | Output filename. Without an extension, the selected format supplies one (default `.gpkg`). |
+| `-f`, `--format` | auto | ✓ | `gpkg`, `spatialite`, [`geoparquet`](usage.md#single-file-geoparquet) or `ply`. Auto-detected from the extension if omitted. |
 | `-l`, `--layer` | `grid` | ✓ | Output layer name (the companion point layer is `point`, or `<layer>_point` when `-l` is set). |
 | `-v`, `--version` | — | ✓ | Show the version and exit. |
 | `-h`, `--help` | — | ✓ | Show help and exit. |
 | `-dry`, `--dry-run` | off | ✓ | Validate and show settings and estimated 2D output size without writing or asking for confirmation. PLY checks options and mesh path only. |
-| `-meta`, `--metadata` | off | ✓ | Record generation settings in a `mkgraticule_metadata` table (PLY: header comments). |
+| `-meta`, `--metadata` | off | ✓ | Record generation settings in a SQLite table, Parquet file metadata or PLY header comments. |
 
 Existing files are replaced automatically after successful generation and
 validation. See [output safety and generation records](usage.md#output-safety-and-generation-records).
@@ -45,6 +45,29 @@ For a feature and default-value comparison, see [Python and R](implementation-co
 | `-ls2`, `--lat-sp2` | none | ✓ | Override the 2nd standard parallel (degrees). |
 | `-skipf`, `--skipfailures` | off | ✓ | Skip features that fail reprojection. |
 | `-p`, `--partial-reprojection` | off | ✓ | Allow partial reprojection near projection-domain limits. |
+
+### Latitude overrides
+
+Use these options with a projected target CRS. Values are in degrees from
+−90 to 90. Python and R convert each value to the angular unit of the
+corresponding WKT parameter. For example, `-srs EPSG:27572 -lo 45` sets a
+45° origin, recorded as 50 grads. The projection must define the requested
+parameter. Use `-ls` for a single standard parallel.
+
+| Projection | Supported latitude overrides |
+| --- | --- |
+| Lambert azimuthal equal area, transverse Mercator | `-lo` for the latitude of origin |
+| Albers equal area, Lambert conformal conic (2SP) | `-lo` for the false origin, `-ls` and `-ls2` for the two standard parallels |
+| Polar stereographic (variant A) | `-lo` must be −90 or 90 |
+| Polar stereographic (variant B) | `-ls` for the standard parallel |
+| Mercator (variant A), Mercator (Spherical), Popular Visualisation Pseudo Mercator | `-lo` must be 0 |
+| Mercator (variant B) | `-ls` for the standard parallel |
+
+For other projections, check the target WKT2 definition for the latitude of
+origin or projection center (`-lo`) and the first or second standard parallel
+(`-ls`, `-ls2`). The CLI rejects missing parameters, invalid fixed origins,
+geographic CRSs and combinations with `--raster`. For example, use
+`-srs EPSG:3031 -ls -75` to set the Antarctic standard parallel to 75°S.
 
 ## Output size check
 
@@ -98,6 +121,7 @@ The previous long option names (`--mesh`, `--origin`, `--far-scale`, `--batch-si
 
 | Combination | Result |
 | ----------- | ------ |
+| Geographic output CRS with angular units other than degrees, supplied by `-srs` or `--raster` | Error, including with `--dry-run` |
 | `-u meters` with a geographic CRS, or a projected CRS not in metres | Error |
 | `-u meters` without `-e` | Error |
 | `-u meters` with PLY output | Error |

@@ -1,5 +1,16 @@
 # Output fields
 
+## GeoParquet
+
+[GeoParquet](usage.md#single-file-geoparquet) combines the fields below in one
+table. The pair `source_layer` and `source_fid` identifies a feature.
+IDs start at 1 within each layer. The default names are `grid` and `point`.
+With `-l moon`, they become `moon` and `moon_point`.
+
+The `geometry` column contains WKB lines followed by any points. Point rows
+have a null `grid_type`. Line rows have a null `point_role` when the column
+is present. A grid without points omits `point_role`.
+
 ## Main graticule layer
 
 | Field      | Description |
