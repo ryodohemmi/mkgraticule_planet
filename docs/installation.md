@@ -101,6 +101,15 @@ pip install -e .
 
 For a compact summary of conda download size and post-install environment size for both implementations, see [Conda environment size](setup/conda-env-size-summary-2026-03-17.md).
 
+## GeoParquet output
+
+For [single-file GeoParquet](usage.md#single-file-geoparquet), add the dependencies
+for your implementation to the environment you already use. Other formats do
+not require Arrow.
+
+- **Python package or standalone script** — `conda install -c conda-forge "pyarrow>=21"` or `python -m pip install "pyarrow>=21"`. When installing from source, `python -m pip install ".[geoparquet]"` includes PyArrow.
+- **R** — `conda install -c conda-forge "r-arrow>=21" r-jsonlite` or `install.packages(c("arrow", "jsonlite"))` in R. Use Arrow 21 or newer with Parquet and Zstandard support.
+
 ## R PLY output
 
 The standalone R script supports PLY output using Rvcg, without a Python runtime.

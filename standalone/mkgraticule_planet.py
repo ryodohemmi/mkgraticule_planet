@@ -5,7 +5,7 @@
 mkgraticule_planet
 
 Create planetary-scale graticules with multi-format labels for any
-GDAL/PROJ-supported CRS — exported as GeoPackage, SpatiaLite, or fitted 3D PLY.
+GDAL/PROJ-supported CRS — exported as GeoPackage, SpatiaLite, GeoParquet, or fitted 3D PLY.
 
 Repository: https://github.com/ryodohemmi/mkgraticule_planet
 Citation:   Hemmi, R. (2026). mkgraticule_planet. Zenodo.
@@ -30,7 +30,7 @@ python mkgraticule_planet.py -u meters -g 100000 100000 -e -500000 500000 500000
 #
 # This software is provided "as is", without warranty of any kind.
 
-__version__ = "2.3.1"
+__version__ = "2.4.0"
 
 """Public, non-interactive planetary graticule generation."""
 from dataclasses import dataclass, field
@@ -1291,17 +1291,17 @@ def get_args(argv=None):
     parser.add_argument("-v", "--version", action="version", version=__version__)
     parser.add_argument("outfile", nargs="?", type=str, help="Set the output filename")
     parser.add_argument("-dry", "--dry-run", action="store_true", help="Validate and show the generation plan without writing files or asking for confirmation.")
-    parser.add_argument("-meta", "--metadata", action="store_true", help="Record generation settings in the output (SQLite table or PLY comments).")
+    parser.add_argument("-meta", "--metadata", action="store_true", help="Record generation settings in the output (SQLite table, Parquet metadata or PLY comments).")
     parser.add_argument(
         "-f",
         "--format",
         type=str,
-        choices=["gpkg", "spatialite", "ply"],
+        choices=["gpkg", "spatialite", "geoparquet", "ply"],
         default=None,
         help="Output format: 'gpkg' (GeoPackage), 'spatialite' (SpatiaLite SQLite),\n"
-             "or 'ply' (3D graticule fitted to an input mesh).\n"
+             "'geoparquet' (GeoParquet 2.0, requires PyArrow >= 21), or 'ply' (3D mesh).\n"
              "Auto-detected from outfile extension if omitted:\n"
-             "  .gpkg -> gpkg, .sqlite -> spatialite, .ply -> ply.\n"
+             "  .gpkg -> gpkg, .sqlite -> spatialite, .parquet -> geoparquet, .ply -> ply.\n"
              "Defaults to gpkg if extension is ambiguous.",
     )
     kernel_group = parser.add_argument_group("SPICE text kernel options")
@@ -1654,7 +1654,7 @@ def get_args(argv=None):
 
 
 def _validate(args):
-    for key, options in (("units", ("degrees", "meters")), ("format", (None, "ply", "gpkg", "spatialite")),
+    for key, options in (("units", ("degrees", "meters")), ("format", (None, "ply", "gpkg", "spatialite", "geoparquet")),
                          ("ray_engine", (None, "auto", "embree", "trimesh", "rust")),
                          ("latitude_type", (None, "planetocentric", "planetographic")),
                          ("coordinate_unit", (None, "m", "km"))):
@@ -1690,7 +1690,7 @@ def _validate(args):
         raise ValueError("--ray-engine requires an input mesh")
     fmt_key, _, _, _, _ = _resolve_output_format(args.outfile, args.format)
     if args.raster is not None and fmt_key == "ply":
-        raise ValueError("--raster requires GeoPackage or SpatiaLite output.")
+        raise ValueError("--raster requires GeoPackage, SpatiaLite or GeoParquet output.")
     if not has_kernel and args.raster is None and fmt_key != "ply" and (args.srs is None or not args.srs.strip()):
         raise ValueError("-s/-srs/--srs is required for 2D output unless using --raster or kernel radii. "
                      "specify a CRS code, PROJ/WKT string, or .wkt/.prj file "
@@ -1867,6 +1867,7 @@ _EXT_FORMAT_MAP = {
     ".sqlite": "spatialite",
     ".sqlite3": "spatialite",
     ".spatialite": "spatialite",
+    ".parquet": "geoparquet",
     ".ply": "ply",
 }
 
@@ -1885,7 +1886,71 @@ def _resolve_output_format(outfile, fmt_flag):
         return ("spatialite", "SQLite", ".spatialite", ["SPATIALITE=YES"], False)
     if fmt == "ply":
         return ("ply", None, ".ply", [], False)
+    if fmt == "geoparquet":
+        # Stage both layers with the existing GPKG writer, then merge them with Arrow.
+        return ("geoparquet", "GPKG", ".parquet", ["ADD_GPKG_OGR_CONTENTS=NO"], True)
     return ("gpkg", "GPKG", ".gpkg", ["ADD_GPKG_OGR_CONTENTS=NO"], True)
+
+
+def _needs_wkt2_for_spherical_method(srs):
+    # Use WKT2 because WKT1 can lose the distinction between spherical and ellipsoidal methods.
+    methods = ("Orthographic (Spherical)", "Lambert Azimuthal Equal Area (Spherical)", "PROJ mill")
+    wkt = export_wkt2_2019(srs)
+    return any(f'METHOD["{method}"' in wkt for method in methods)
+
+
+def _update_output_crs(outfile, srs, is_gpkg, applied_overrides):
+    if is_gpkg:
+        if applied_overrides and not _needs_wkt2_for_spherical_method(srs):
+            _emit("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.")
+        else:
+            update_gpkg_spatial_ref_sys_with_wkt2_2019(outfile, srs)
+        return
+
+    # QGIS reads WKT via OGR and the authority via its SpatiaLite provider.
+    # Only update the CRS used by the new layers; a local SRID can differ from auth_srid.
+    authority = srs.GetAuthorityName(None)
+    with closing(sqlite3.connect(outfile)) as con, con:
+        total, valid = con.execute("""
+            SELECT COUNT(*), COUNT(s.srid) FROM geometry_columns g
+            LEFT JOIN spatial_ref_sys s ON g.srid = s.srid AND s.srid > 0
+        """).fetchone()
+        if not total or valid != total:
+            raise RuntimeError("Every SpatiaLite layer must have a valid SRID.")
+        # Preserve SpatiaLite's SRID inspection results before replacing WKT1.
+        missing_aux = """
+            FROM spatial_ref_sys
+            WHERE srid > 0 AND srid IN (SELECT srid FROM geometry_columns)
+              AND srid NOT IN (SELECT srid FROM spatial_ref_sys_aux)
+        """
+        if (con.execute("SELECT 1 FROM sqlite_master WHERE name='spatial_ref_sys_aux'").fetchone()
+                and con.execute("SELECT srid " + missing_aux).fetchone()):
+            # Opening in update mode can clear the saved layer extents.
+            ds = gdal.OpenEx(outfile, gdal.OF_VECTOR)
+            rows = ds.ExecuteSQL("""
+                SELECT srid, SridIsGeographic(srid), SridHasFlippedAxes(srid),
+                       SridGetSpheroid(srid), SridGetPrimeMeridian(srid), SridGetDatum(srid),
+                       SridGetProjection(srid), SridGetUnit(srid),
+                       SridGetAxis_1_Name(srid), SridGetAxis_1_Orientation(srid),
+                       SridGetAxis_2_Name(srid), SridGetAxis_2_Orientation(srid)
+            """ + missing_aux)
+            try:
+                aux = [tuple(row.GetField(i) for i in range(row.GetFieldCount())) for row in rows]
+            finally:
+                ds.ReleaseResultSet(rows)
+                ds = None
+            con.executemany("""
+                INSERT INTO spatial_ref_sys_aux
+                    (srid, is_geographic, has_flipped_axes, spheroid, prime_meridian, datum,
+                     projection, unit, axis_1_name, axis_1_orientation, axis_2_name, axis_2_orientation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, aux)
+        con.execute(
+            "UPDATE spatial_ref_sys SET srtext = ?, auth_name = COALESCE(?, auth_name) "
+            "WHERE srid > 0 AND srid IN (SELECT srid FROM geometry_columns) "
+            "AND (? OR upper(auth_name) <> 'EPSG')",
+            (export_wkt2_2019(srs), "IAU_2015" if authority == "IAU_2015" else None, bool(authority)),
+        )
 
 
 def update_gpkg_spatial_ref_sys_with_wkt2_2019(gpkg_path: str, srs: osr.SpatialReference) -> None:
@@ -1902,6 +1967,10 @@ def update_gpkg_spatial_ref_sys_with_wkt2_2019(gpkg_path: str, srs: osr.SpatialR
     But uses Python sqlite3 with no temp file and no sqlite3 CLI.
     """
     code = srs.GetAuthorityCode(None)
+    if _needs_wkt2_for_spherical_method(srs):
+        # Modified projections and codes such as IGNF:MILLER need the local GeoPackage ID.
+        with closing(sqlite3.connect(gpkg_path)) as con:
+            code = con.execute("SELECT srs_id FROM gpkg_geometry_columns LIMIT 1").fetchone()[0]
     if code is None:
         _emit("WARN: target SRS has no authority code; skip gpkg_spatial_ref_sys.definition_12_063 update.")
         return
@@ -2054,17 +2123,29 @@ def _list_wkt_parameter_names(wkt: str):
     return re.findall(r'PARAMETER\["([^"]+)"', wkt)
 
 
+_WKT_ANGLE = re.compile(
+    r'PARAMETER\["([^"]+)",\s*([-+0-9.eE]+),\s*ANGLEUNIT\["[^"]+",\s*([-+0-9.eE]+)'
+)
+
+
+def _degrees_per_unit(radians: float) -> float:
+    scale = math.degrees(radians)
+    if not math.isfinite(scale) or scale <= 0:
+        raise RuntimeError("Invalid WKT ANGLEUNIT conversion factor.")
+    # WKT rounds the radians-per-unit factors for degrees and grads.
+    for exact in (1.0, 0.9):
+        if math.isclose(scale, exact, rel_tol=1e-14):
+            return exact
+    return scale
+
+
 def _replace_wkt_parameter_value(wkt: str, param_names, new_value: float):
-    new_value_text = f"{float(new_value):.15g}"
-
-    for param_name in param_names:
-        pattern = re.compile(
-            r'(PARAMETER\["' + re.escape(param_name) + r'",)([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)',
-            re.UNICODE,
-        )
-        if pattern.search(wkt):
-            return pattern.sub(r'\1' + new_value_text, wkt, count=1), param_name
-
+    for match in _WKT_ANGLE.finditer(wkt):
+        name, _, radians = match.groups()
+        if name in param_names:
+            value = new_value / _degrees_per_unit(float(radians))
+            start, end = match.span(2)
+            return wkt[:start] + f"{value:.15g}" + wkt[end:], name
     return wkt, None
 
 
@@ -2076,74 +2157,49 @@ def _override_projection_latitude_parameters(srs, lat_orig=None, lat_sp=None, la
     if lat_orig is None and lat_sp is None and lat_sp2 is None:
         return srs, {}
 
-    try:
-        wkt = srs.ExportToWkt(["format=wkt2_2019"])
-    except Exception:
-        try:
-            wkt = srs.ExportToWkt(["format=wkt2"])
-        except Exception:
-            wkt = srs.ExportToWkt()
+    wkt = export_wkt2_2019(srs)
+    if lat_orig is not None:
+        if 'METHOD["Polar Stereographic (variant A)"' in wkt and abs(lat_orig) != 90:
+            raise RuntimeError("--lat-orig must be -90 or 90 for Polar Stereographic (variant A).")
+        equatorial = ("Mercator (variant A)", "Mercator (Spherical)", "Popular Visualisation Pseudo Mercator")
+        if lat_orig != 0 and any(f'METHOD["{method}"' in wkt for method in equatorial):
+            raise RuntimeError("--lat-orig must be 0 for this Mercator projection.")
 
-    available = _list_wkt_parameter_names(wkt)
-    applied = {}
-
-    parameter_specs = [
-        (
-            "lat_orig",
-            lat_orig,
-            [
-                ("Latitude of false origin", "latitude_of_origin"),
-                ("Latitude of natural origin", "latitude_of_origin"),
-                ("Latitude of origin", "latitude_of_origin"),
-                ("Latitude of true origin", "latitude_of_origin"),
-                ("Latitude of center", "latitude_of_center"),
-                ("Latitude of projection centre", "latitude_of_center"),
-                ("Latitude of projection center", "latitude_of_center"),
-            ],
-        ),
-        (
-            "lat_sp",
-            lat_sp,
-            [
-                ("Latitude of 1st standard parallel", "standard_parallel_1"),
-                ("Latitude of standard parallel", "standard_parallel_1"),
-                ("Standard parallel 1", "standard_parallel_1"),
-            ],
-        ),
-        (
-            "lat_sp2",
-            lat_sp2,
-            [
-                ("Latitude of 2nd standard parallel", "standard_parallel_2"),
-                ("Standard parallel 2", "standard_parallel_2"),
-            ],
-        ),
+    specs = [
+        ("lat_orig", lat_orig, [
+            "Latitude of false origin", "Latitude of natural origin", "Latitude of origin",
+            "Latitude of true origin", "Latitude of center", "Latitude of projection centre",
+            "Latitude of projection center",
+        ]),
+        ("lat_sp", lat_sp, [
+            "Latitude of 1st standard parallel", "Latitude of standard parallel", "Standard parallel 1",
+        ]),
+        ("lat_sp2", lat_sp2, ["Latitude of 2nd standard parallel", "Standard parallel 2"]),
     ]
-
-    srs_new = srs.Clone()
-    if hasattr(osr, "OAMS_TRADITIONAL_GIS_ORDER"):
-        srs_new.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
-
-    for key, value, candidates in parameter_specs:
+    applied = {}
+    for key, value, candidates in specs:
         if value is None:
             continue
-
-        matched_wkt_name = None
-        matched_proj_key = None
-        for wkt_name, proj_key in candidates:
-            if wkt_name in available:
-                matched_wkt_name = wkt_name
-                matched_proj_key = proj_key
-                break
-
-        if matched_wkt_name is None or matched_proj_key is None:
+        wkt, name = _replace_wkt_parameter_value(wkt, candidates, value)
+        if name is None:
+            available = _list_wkt_parameter_names(wkt)
             raise RuntimeError(
                 f"Requested --{key.replace('_', '-')} override, but the target CRS does not expose a compatible parameter. "
                 f"Available WKT parameter names: {', '.join(available) if available else 'none'}"
             )
+        applied[key] = name
 
-        srs_new.SetNormProjParm(matched_proj_key, float(value))
-        applied[key] = matched_wkt_name
+    srs_new = osr.SpatialReference()
+    srs_new.ImportFromWkt(wkt)
+    srs_new.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    saved = export_wkt2_2019(srs_new)
+    for key, value, candidates in specs:
+        if value is None:
+            continue
+        values = [float(v) * _degrees_per_unit(float(radians))
+                  for name, v, radians in _WKT_ANGLE.findall(saved) if name in candidates]
+        if len(values) != 1 or not math.isclose(values[0], value, rel_tol=1e-14):
+            raise RuntimeError(f"Could not verify a unique --{key.replace('_', '-')} value of {value} in the CRS.")
 
     return srs_new, applied
 
@@ -2179,6 +2235,8 @@ def _get_projection_center_lat_lon(srs: osr.SpatialReference):
         "longitude_of_natural_origin",
     ]
 
+    # GDAL's WKT1 parameter accessors use the base CRS angular unit.
+    scale = _degrees_per_unit(srs.GetAngularUnits())
     _SENTINEL = float('inf')
     center_lat = None
     center_lon = None
@@ -2186,13 +2244,13 @@ def _get_projection_center_lat_lon(srs: osr.SpatialReference):
     for key in lat_keys:
         val = srs.GetProjParm(key, _SENTINEL)
         if val != _SENTINEL:
-            center_lat = float(val)
+            center_lat = float(val) * scale
             break
 
     for key in lon_keys:
         val = srs.GetProjParm(key, _SENTINEL)
         if val != _SENTINEL:
-            center_lon = float(val)
+            center_lon = float(val) * scale
             break
 
     # GDAL exposes the polar standard parallel as latitude_of_origin.
@@ -3023,6 +3081,9 @@ def _grid_geographic_crs(srs):
                 geo = candidate
         except RuntimeError:
             pass
+    # Grid samples are in degrees even when the projected CRS is based on grads.
+    if srs.IsProjected() and _degrees_per_unit(geo.GetAngularUnits()) != 1:
+        geo.SetAngularUnits("degree", math.pi / 180)
     geo.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     if (geo.GetAxisOrientation(None, 0) == osr.OAO_North and
             geo.GetAxisOrientation(None, 1) in (osr.OAO_East, osr.OAO_West)):
@@ -3097,7 +3158,7 @@ def _raster_degree_bounds(args, srs, ring, gt, width, height, inset):
     # so PROJ's longitude wrap cannot move a vertex to another map sheet.
     method = srs.GetAttrValue("PROJECTION") or ""
     if method in ("Equirectangular", "Mercator_1SP", "Mercator_2SP"):
-        center = srs.GetProjParm("central_meridian", 0.)
+        center = srs.GetNormProjParm("central_meridian", 0.)
         ref = _raster_xy(forward, np.array([[center, 0.], [center + 1., 0.]]))
         step = ref[1, 0] - ref[0, 0]
         if not np.isfinite(step) or step == 0:
@@ -3255,6 +3316,14 @@ def _raster_degree_bounds(args, srs, ring, gt, width, height, inset):
     return [float(v) for v in (west, min(north, 90.), east, max(south, -90.))]
 
 
+def _check_geographic_units(srs):
+    if srs.IsGeographic() and _degrees_per_unit(srs.GetAngularUnits()) != 1:
+        raise ValueError(
+            f"Geographic output CRS must use degrees (got '{srs.GetAngularUnitsName()}'). "
+            "Use a degree-based geographic CRS or a projected CRS."
+        )
+
+
 def _prepare_raster(args, outfile):
     if Path(args.raster).resolve() == Path(outfile).resolve():
         raise ValueError("Choose an output path different from the input raster.")
@@ -3269,6 +3338,7 @@ def _prepare_raster(args, outfile):
     if srs.ExportToWkt(["FORMAT=WKT2_2019"]).startswith("BOUNDCRS["):
         source = json.loads(srs.ExportToPROJJSON())["source_crs"]
         srs.SetFromUserInput(json.dumps(source))
+    _check_geographic_units(srs)
     gt = ds.GetGeoTransform(can_return_null=True)
     if gt is None or not np.isfinite(gt).all() or gt[1] * gt[5] == gt[2] * gt[4]:
         raise ValueError("Raster requires an invertible affine geotransform.")
@@ -3546,11 +3616,8 @@ def _write_meters_grid(args, outfile, ogr_driver_name, ds_create_opts, is_gpkg,
         ),
     )
 
-    if is_gpkg:
-        if applied_overrides:
-            _emit("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.")
-        else:
-            update_gpkg_spatial_ref_sys_with_wkt2_2019(outfile, t_srs_i)
+    if args.result.output_format != "geoparquet":
+        _update_output_crs(outfile, t_srs_i, is_gpkg, applied_overrides)
 
     _emit("=" * terminal_width)
 
@@ -3731,6 +3798,59 @@ def _generation_metadata(args, crs_wkt=None):
     return {key: text_value(value) for key, value in record.items()}
 
 
+def _load_pyarrow():
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError:
+        raise RuntimeError("GeoParquet 2.0 output requires pyarrow >= 21.") from None
+    if int(pa.__version__.split(".")[0]) < 21:
+        raise RuntimeError("GeoParquet 2.0 output requires pyarrow >= 21.")
+
+    return pa, pq
+
+
+def _write_geoparquet(source, destination, args, pa, pq):
+    crs = json.loads(args.parquet_crs.ExportToPROJJSON())
+
+    # The GeoArrow extension type makes Arrow write Parquet's GEOMETRY logical type.
+    class WKB(pa.ExtensionType):
+        def __arrow_ext_serialize__(self):
+            return json.dumps({"crs": crs}).encode()
+
+    types = {ogr.OFTInteger: pa.int32(), ogr.OFTInteger64: pa.int64(),
+             ogr.OFTReal: pa.float64(), ogr.OFTString: pa.string()}
+    fields = {"source_layer": pa.string(), "source_fid": pa.int64()}
+    rows = []
+    geometry_types = set()
+    extents = []
+    ds = ogr.Open(source)
+    for layer in ds:
+        for field in layer.schema:
+            fields[field.GetName()] = types[field.GetType()]
+        for feature in layer:
+            geom = feature.GetGeometryRef()
+            if geom is not None:
+                geometry_types.add({"POINT": "Point", "LINESTRING": "LineString"}[geom.GetGeometryName()])
+                if not geom.IsEmpty():
+                    extents.append(geom.GetEnvelope())
+            rows.append(dict(feature.items(), source_layer=layer.GetName(), source_fid=feature.GetFID(),
+                             geometry=bytes(geom.ExportToIsoWkb()) if geom is not None else None))
+    geom = feature = layer = ds = None
+    fields["geometry"] = WKB(pa.binary(), "geoarrow.wkb")
+    xmin, xmax, ymin, ymax = zip(*extents)
+    column = {"encoding": "WKB", "geometry_types": sorted(geometry_types), "crs": crs,
+              "bbox": [min(xmin), min(ymin), max(xmax), max(ymax)]}
+    geo = {"version": "2.0.0", "primary_column": "geometry", "columns": {"geometry": column}}
+    metadata = {"geo": json.dumps(geo)}
+    if args.metadata:
+        metadata["mkgraticule_metadata"] = json.dumps(args.result.metadata)
+    table = pa.Table.from_pylist(rows, schema=pa.schema(fields, metadata=metadata))
+    pq.write_table(table, destination, compression="zstd")
+    if pq.read_metadata(destination).num_rows != len(rows):
+        raise RuntimeError("Unexpected GeoParquet feature count.")
+
+
 def _inspect_output(path, args):
     """Read back saved features rather than reporting the input sequences."""
     ds = ogr.Open(path)
@@ -3745,7 +3865,7 @@ def _inspect_output(path, args):
     if layer is None:
         ds = None
         raise RuntimeError("The generated output has no grid layer.")
-    crs_wkt = export_wkt2_2019(layer.GetSpatialRef())
+    crs_wkt = export_wkt2_2019(args.parquet_crs if args.result.output_format == "geoparquet" else layer.GetSpatialRef())
     for feat in layer:
         counts["lines"] += 1
         geom = feat.GetGeometryRef()
@@ -3870,8 +3990,15 @@ def _generate(args):
     if os.path.splitext(outfile)[-1].lower() not in _EXT_FORMAT_MAP:
         outfile += default_ext
     args.result.output_path = Path(outfile)
+    if fmt_key == "geoparquet":
+        arrow = _load_pyarrow()
     if args.raster is not None:
         _prepare_raster(args, outfile)
+    if fmt_key != "ply":
+        args.target_srs = osr.SpatialReference()
+        args.target_srs.SetFromUserInput(args.srs)
+        if args.raster is None:
+            _check_geographic_units(args.target_srs)
     if args.units == "meters":
         if fmt_key == "ply":
             raise RuntimeError("-u meters is not supported with PLY output.")
@@ -3889,13 +4016,16 @@ def _generate(args):
     # Stage on the destination filesystem; a failed generation never truncates the old file.
     with tempfile.TemporaryDirectory(prefix=".mkgraticule-", dir=outdir) as staging:
         staged = os.path.join(staging, os.path.basename(outfile))
-        ply_preview = _run(args, staged)
+        source = staged + ".gpkg" if fmt_key == "geoparquet" else staged
+        ply_preview = _run(args, source)
         counts = None
         if fmt_key != "ply":
-            counts, crs_wkt = _inspect_output(staged, args)
+            counts, crs_wkt = _inspect_output(source, args)
             args.result.feature_counts = counts
             args.result.metadata = _generation_metadata(args, crs_wkt)
-            if args.metadata:
+            if fmt_key == "geoparquet":
+                _write_geoparquet(source, staged, args, *arrow)
+            elif args.metadata:
                 with closing(sqlite3.connect(staged)) as con, con:
                     con.execute("CREATE TABLE mkgraticule_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
                     con.executemany("INSERT INTO mkgraticule_metadata VALUES (?, ?)", args.result.metadata.items())
@@ -3908,6 +4038,8 @@ def _generate(args):
                 f"Cannot replace '{outfile}'; the existing output is unchanged. "
                 "Close applications using it (such as QGIS) and retry."
             ) from None
+        if args.qview and fmt_key == "geoparquet":
+            _show_quick_view(source)
     _emit(f"Output: {outfile}")
     if counts is not None:
         if args.units == "meters":
@@ -3918,7 +4050,7 @@ def _generate(args):
             _emit(f"Saved longitude lines: {counts['lon']}")
         _emit(f"Saved line features: {counts['lines']} (empty: {counts['empty']})")
         _emit(f"Saved point features: {counts['points']}")
-    if args.qview:
+    if args.qview and fmt_key != "geoparquet":
         _show_quick_view(outfile, ply_preview)
 
 
@@ -3931,7 +4063,7 @@ def _run(args, outfile):
 
     #########################################################################
     # Output format
-    fmt_key, ogr_driver_name, _, ds_create_opts, is_gpkg = _resolve_output_format(outfile, args.format)
+    fmt_key, ogr_driver_name, _, ds_create_opts, is_gpkg = _resolve_output_format(args.outfile, args.format)
 
     if fmt_key == "ply":
         if args.axes is None and (args.input_mesh is None or not os.path.isfile(args.input_mesh)):
@@ -3949,26 +4081,39 @@ def _run(args, outfile):
 
     #########################################################################
     # Spatial reference
-    t_srs = args.srs
-    t_srs_i = osr.SpatialReference()
-    t_srs_i.SetFromUserInput(t_srs)
+    t_srs_i = args.target_srs
     args.details.setdefault("coordinate_unit", t_srs_i.GetLinearUnitsName() if t_srs_i.IsProjected() else t_srs_i.GetAngularUnitsName())
 
     # Force traditional GIS axis order (x=lon, y=lat) for manual transformations
     if hasattr(osr, "OAMS_TRADITIONAL_GIS_ORDER"):
         t_srs_i.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
 
+    use_wkt2 = _needs_wkt2_for_spherical_method(t_srs_i)
     overrides_requested = any(v is not None for v in (args.lat_orig, args.lat_sp, args.lat_sp2))
     applied_overrides = {}
     if overrides_requested:
         if t_srs_i.IsGeographic() == 1:
             raise RuntimeError("--lat-orig/--lat-sp/--lat-sp2 require a projected target CRS.")
+        original_srs = t_srs_i
         t_srs_i, applied_overrides = _override_projection_latitude_parameters(
             t_srs_i,
             lat_orig=args.lat_orig,
             lat_sp=args.lat_sp,
             lat_sp2=args.lat_sp2,
         )
+        if fmt_key == "gpkg" and not use_wkt2:
+            # WKT2 omits nested IDs that the GeoPackage WKT1 definition previously retained.
+            for node in ("SPHEROID", "DATUM", "PRIMEM", "PROJCS|UNIT"):
+                code = original_srs.GetAuthorityCode(node)
+                if code and code.isdigit() and not t_srs_i.GetAuthorityCode(node):
+                    t_srs_i.SetAuthority(node, original_srs.GetAuthorityName(node), int(code))
+        else:
+            # A modified projection no longer has the original authority code.
+            t_srs_i.ImportFromWkt(_strip_root_authority_from_wkt(export_wkt2_2019(t_srs_i)))
+            t_srs_i.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+
+    if fmt_key == "geoparquet":
+        args.parquet_crs = t_srs_i
 
     if args.units == "meters":
         if args.dry_run:
@@ -4354,13 +4499,15 @@ def _run(args, outfile):
             f"{_srs_id_label(t_srs_i)}\n"
         )
 
+    # Passing an SRS object to VectorTranslate serializes it as WKT1.
+    target = export_wkt2_2019(t_srs_i) if use_wkt2 else t_srs_i
     vt_opts = gdal.VectorTranslateOptions(
         format=ogr_driver_name,
         layers=[layer_name],   # <- main line layer only
         layerName=layer_name,
-        dstSRS=t_srs_i,
+        dstSRS=target,
         # WKT1 loses the spherical axes of planetocentric geographic CRSs.
-        srcSRS=export_wkt2_2019(line_srs) if projected and not project_lines else line_srs,
+        srcSRS=export_wkt2_2019(line_srs) if projected and (not project_lines or use_wkt2) else line_srs,
         datasetCreationOptions=ds_create_opts,
         layerCreationOptions=[
             "SPATIAL_INDEX=YES",
@@ -4401,8 +4548,8 @@ def _run(args, outfile):
             accessMode="update",
             layers=[point_layer_name],   # <- point layer only
             layerName=point_layer_name,
-            srcSRS=t_srs_i,
-            dstSRS=t_srs_i,
+            srcSRS=target,
+            dstSRS=target,
             layerCreationOptions=[
                 "SPATIAL_INDEX=YES",
             ],
@@ -4434,12 +4581,8 @@ def _run(args, outfile):
                 flush=True,
             )
 
-    # Add WKT2_2019 into gpkg_spatial_ref_sys.definition_12_063 (GPKG only)
-    if is_gpkg:
-        if applied_overrides:
-            _emit("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.")
-        else:
-            update_gpkg_spatial_ref_sys_with_wkt2_2019(outfile, t_srs_i)
+    if fmt_key != "geoparquet":
+        _update_output_crs(outfile, t_srs_i, is_gpkg, applied_overrides)
 
     _emit("=" * terminal_width)
 

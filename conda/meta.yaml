@@ -1,4 +1,4 @@
-{% set version = "2.3.1" %}
+{% set version = "2.4.0" %}
 
 package:
   name: mkgraticule-planet
@@ -59,7 +59,7 @@ test:
 
 about:
   home: https://github.com/ryodohemmi/mkgraticule_planet
-  summary: Create planetary-scale graticules with multi-format labels for any GDAL/PROJ-supported CRS — exported as GeoPackage, SpatiaLite, or fitted 3D PLY
+  summary: Create planetary-scale graticules with multi-format labels for any GDAL/PROJ-supported CRS — exported as GeoPackage, SpatiaLite, GeoParquet, or fitted 3D PLY
   license: Apache-2.0
   license_file:
     - LICENSE

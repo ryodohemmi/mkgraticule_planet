@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mkgraticule_planet"
-version = "2.3.1"
-description = "Create planetary graticules from a CRS, shape mesh or SPICE text kernels as GeoPackage, SpatiaLite or 3D PLY"
+version = "2.4.0"
+description = "Create planetary graticules from a CRS, shape mesh or SPICE text kernels as GeoPackage, SpatiaLite, GeoParquet or 3D PLY"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
@@ -39,6 +39,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+geoparquet = ["pyarrow>=21"]
 embree = [
     "embreex",
 ]

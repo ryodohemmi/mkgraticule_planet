@@ -2,13 +2,13 @@
 
 Add `-q/--qview` to open a window showing the whole grid right after the output file is written. Close the window to finish the command.
 
-## 2D GeoPackage and SpatiaLite
+## 2D GeoPackage, SpatiaLite and GeoParquet
 
 ```sh
 mkgraticule -q -g 10 10 -srs IAU_2015:30100 moon_graticule.gpkg
 ```
 
-For GeoPackage and SpatiaLite, the window shows the lines written to the output file (and the companion point layer, if any) in the output CRS with equal axis scaling. When `-m/--major` is used, major lines are drawn darker and thicker than minor lines. It works with both the degree mode and [`-u meters`](metre-grids.md).
+For GeoParquet, Quick View uses the temporary layers that feed the combined file. For GeoPackage and SpatiaLite, the window shows the lines written to the output file (and the companion point layer, if any) in the output CRS with equal axis scaling. When `-m/--major` is used, major lines are drawn darker and thicker than minor lines. It works with both the degree mode and [`-u meters`](metre-grids.md).
 
 ![2D Quick View of the Moon graticule in longitude and latitude](quick-view-2d.png)
 

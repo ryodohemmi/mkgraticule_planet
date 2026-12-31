@@ -1,6 +1,6 @@
 # mkgraticule_planet
 
-Create planetary-scale graticules with multi-format labels for any **GDAL/PROJ-supported CRS** — exported as **GeoPackage**, **SpatiaLite**, or fitted **3D PLY**.
+Create planetary-scale graticules with multi-format labels for any **GDAL/PROJ-supported CRS** — exported as **GeoPackage**, **SpatiaLite**, **GeoParquet**, or fitted **3D PLY**.
 
 The Python package provides a [public API](python-api.md) and supports [SPICE text kernels](kernels.md) alongside CRS-based and mesh-fitted graticules.
 
@@ -24,13 +24,16 @@ mkgraticule -g 10 10 -srs IAU_2015:30100 moon_graticule.gpkg
 
 See [Installation](installation.md) and [Usage](usage.md) for details.
 
+See [QGIS compatibility and GeoParquet 2.0.0](design/notes.md#qgis-4x-compatibility)
+for the lunar south polar file-loading tests in QGIS 3.44.8 LTR and 4.4.0.
+
 ## Features
 
 * Generate a [grid enclosing a raster](usage.md#raster-grids) in Python or R with `mkgraticule --raster moon.tif moon.gpkg`. The grid uses the raster's CRS and rounds the bounds outward to the grid spacing.
 * Supports **IAU 2015 planetary coordinate systems**
-    * QGIS-friendly output suitable for map production: label fields allow immediate graticule labeling, and CRS metadata ([`definition_12_063`](https://www.geopackage.org/spec/#gpkg_spatial_ref_sys_cols_crs_wkt)) ensures that IAU coordinate systems are correctly recognized when the GeoPackage is loaded in QGIS (GeoPackage only).
+    * QGIS can use the label fields directly. For standard IAU 2015 CRSs, the output stores WKT2:2019 in GeoPackage [`definition_12_063`](https://www.geopackage.org/spec/#gpkg_spatial_ref_sys_cols_crs_wkt) or SpatiaLite `spatial_ref_sys.srtext`. SpatiaLite also records `IAU_2015` in `auth_name`.
 * Generates degree-based latitude/longitude graticules even when the output CRS is a metre-based projected CRS
-* GeoPackage and SpatiaLite output
+* GeoPackage, SpatiaLite and [single-file GeoParquet 2.0.0](usage.md#single-file-geoparquet) output
 * Fitted 3D PLY (Python or R) output for OBJ/mesh shape models
 * Optional metre-based mode `-u/--units meters`: writes a planar easting/northing grid directly in a metre-based projected CRS (no reprojection) — see [Metre-based grids](metre-grids.md)
 * Quick View `-q/--qview`: opens a window showing the whole grid right after the file is written — see [Quick View](quick-view.md)

@@ -10,11 +10,11 @@ python -m unittest discover -s tests -v
 ```
 
 The suite runs the package CLI, standalone Python script and standalone R script
-against small temporary datasets. It checks GeoPackage/SpatiaLite output,
+against small temporary datasets. It checks GeoPackage, SpatiaLite and GeoParquet output,
 CRS and labels, shared defaults, major/minor classification, endpoint de-duplication, polar point
 layers, enclosing raster grids (including rotated and projected rasters),
 metre grids, saved counts, metadata opt-in, dry runs and preservation of
-existing output on failure. Both 2D formats require an explicit nonblank CRS,
+existing output on failure. All 2D formats require a CRS,
 including dry runs and format overrides; missing CRS tests check that no output
 directories are created and existing output is preserved. PLY tests run without
 `-srs`. Python tests also cover partial write/replacement

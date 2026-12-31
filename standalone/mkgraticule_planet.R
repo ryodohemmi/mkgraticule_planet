@@ -6,14 +6,14 @@ suppressPackageStartupMessages({
   library(RSQLite)
 })
 
-VERSION <- "2.3.1"
+VERSION <- "2.4.0"
 args <- commandArgs(trailingOnly = TRUE)
 
 usage <- function(status = 0) {
   cat(paste0(
     "mkgraticule_planet.R\n",
     "Create planetary-scale graticules with multi-format labels for any GDAL/PROJ-supported CRS\n",
-    "— exported as GeoPackage, SpatiaLite, or fitted 3D PLY.\n\n",
+    "— exported as GeoPackage, SpatiaLite, GeoParquet, or fitted 3D PLY.\n\n",
     "Repository: https://github.com/ryodohemmi/mkgraticule_planet\n",
     "Citation:   Hemmi, R. (2026). mkgraticule_planet. Zenodo.\n",
     "            https://doi.org/10.5281/zenodo.18864189\n\n",
@@ -27,11 +27,11 @@ usage <- function(status = 0) {
     "Arguments:\n",
     "  outfile\n",
     "      Set the output filename\n",
-    "      If no file extension is given, .gpkg is appended automatically.\n",
+    "      Without an extension, the selected format supplies one (default .gpkg).\n",
     "  -f, --format FORMAT\n",
-    "      Output format: 'gpkg', 'spatialite', or 'ply' (requires Rvcg).\n",
+    "      Output format: 'gpkg', 'spatialite', 'geoparquet' (arrow >= 21 and jsonlite), or 'ply' (Rvcg).\n",
     "      Auto-detected from outfile extension if omitted:\n",
-    "        .gpkg -> gpkg, .sqlite -> spatialite, .ply -> ply.\n",
+    "        .gpkg -> gpkg, .sqlite -> spatialite, .parquet -> geoparquet, .ply -> ply.\n",
     "      Defaults to gpkg if extension is ambiguous.\n",
     "Options:\n",
     "  -h, --help\n",
@@ -41,7 +41,7 @@ usage <- function(status = 0) {
     "  -dry, --dry-run\n",
     "      Validate and show the generation plan without writing files or asking for confirmation.\n",
     "  -meta, --metadata\n",
-    "      Record generation settings in a SQLite table or PLY comments.\n",
+    "      Record generation settings in a SQLite table, Parquet metadata or PLY comments.\n",
     "  -s, -srs, --srs SRS\n",
     "      Set target spatial reference (IAU/EPSG code, PROJ/WKT string, or .wkt/.prj file).\n",
     "      Required for 2D output unless using --raster.\n",
@@ -274,8 +274,8 @@ parse_args <- function(args) {
     if (key %in% c("-f", "--format")) {
       vals <- expect_n_values(args, i, 1, key)
       fmt <- tolower(vals[1])
-      if (!fmt %in% c("gpkg", "spatialite", "ply")) {
-        stop(sprintf("--format must be 'gpkg', 'spatialite', or 'ply', got '%s'", vals[1]))
+      if (!fmt %in% c("gpkg", "spatialite", "geoparquet", "ply")) {
+        stop(sprintf("--format must be 'gpkg', 'spatialite', 'geoparquet', or 'ply', got '%s'", vals[1]))
       }
       res[["format"]] <- fmt
       i <- i + 2
@@ -372,7 +372,8 @@ normalize_outfile <- function(path) {
 }
 
 resolve_output_format <- function(outfile, fmt_flag = NULL) {
-  ext_map <- c(".gpkg" = "gpkg", ".sqlite" = "spatialite", ".sqlite3" = "spatialite", ".spatialite" = "spatialite", ".ply" = "ply")
+  ext_map <- c(".gpkg" = "gpkg", ".sqlite" = "spatialite", ".sqlite3" = "spatialite", ".spatialite" = "spatialite",
+               ".parquet" = "geoparquet", ".ply" = "ply")
   ext <- tolower(tools::file_ext(outfile))
   ext_dot <- if (nzchar(ext)) paste0(".", ext) else ""
 
@@ -385,7 +386,7 @@ resolve_output_format <- function(outfile, fmt_flag = NULL) {
   }
 
   if (!ext_dot %in% names(ext_map)) {
-    default_ext <- switch(fmt, spatialite = ".spatialite", ply = ".ply", ".gpkg")
+    default_ext <- switch(fmt, spatialite = ".spatialite", geoparquet = ".parquet", ply = ".ply", ".gpkg")
     outfile <- paste0(outfile, default_ext)
   }
 
@@ -568,10 +569,95 @@ extract_outer_authority <- function(srs_code) {
   extract_last_authority_from_text(wkt)
 }
 
+write_geoparquet <- function(path, lines, points, layer, point_layer, crs, metadata) {
+  attributes_for <- function(x, name) {
+    data.frame(source_layer = name, source_fid = seq_len(nrow(x)), st_drop_geometry(x))
+  }
+  fields <- attributes_for(lines, layer)
+  geometry <- st_geometry(lines)
+  types <- "LineString"
+  if (nrow(points) > 0L) {
+    fields$point_role <- NA_character_
+    labels <- attributes_for(points, point_layer)
+    labels$grid_type <- NA_character_
+    fields <- rbind(fields, labels)
+    geometry <- c(geometry, st_geometry(points))
+    types <- c(types, "Point")
+  }
+
+  # The GeoArrow extension type makes Arrow write Parquet's GEOMETRY logical type.
+  projjson <- crs$ProjJson
+  wkb <- arrow::Array$create(unclass(st_as_binary(geometry)), type = arrow::binary())
+  type <- arrow::new_extension_type(arrow::binary(), "geoarrow.wkb", paste0('{"crs":', projjson, '}'))
+  tab <- arrow::Table$create(source_layer = fields$source_layer,
+                             source_fid = arrow::Array$create(fields$source_fid, type = arrow::int64()),
+                             fields[, -(1:2)], geometry = arrow::new_extension_array(wkb, type))
+  column <- list(encoding = "WKB", geometry_types = I(types), bbox = as.numeric(st_bbox(geometry)),
+                 crs = structure(projjson, class = "json"))
+  geo <- list(version = "2.0.0", primary_column = "geometry", columns = list(geometry = column))
+  md <- list(geo = as.character(jsonlite::toJSON(geo, auto_unbox = TRUE, json_verbatim = TRUE, digits = 17)))
+  if (!is.null(metadata)) {
+    md$mkgraticule_metadata <- as.character(jsonlite::toJSON(as.list(metadata), auto_unbox = TRUE))
+  }
+  arrow::write_parquet(tab$ReplaceSchemaMetadata(md), path, compression = "zstd")
+  if (arrow::ParquetFileReader$create(path)$num_rows != nrow(fields)) {
+    stop("Unexpected GeoParquet feature count.")
+  }
+}
+
+fix_spatialite_crs_wkt <- function(output, wkt) {
+  # QGIS reads WKT via OGR and the authority via its SpatiaLite provider.
+  auth <- extract_last_authority_from_text(wkt)
+  iau <- identical(auth$auth, "IAU_2015")
+  con <- dbConnect(SQLite(), output)
+  on.exit(dbDisconnect(con), add = TRUE)
+  counts <- dbGetQuery(con, "
+    SELECT COUNT(*) AS total, COUNT(s.srid) AS valid FROM geometry_columns g
+    LEFT JOIN spatial_ref_sys s ON g.srid = s.srid AND s.srid > 0")
+  if (counts$total == 0 || counts$valid != counts$total) {
+    stop("Every SpatiaLite layer must have a valid SRID.")
+  }
+  # Preserve SpatiaLite's SRID inspection results before replacing WKT1.
+  missing_aux <- "FROM spatial_ref_sys
+      WHERE srid > 0 AND srid IN (SELECT srid FROM geometry_columns)
+        AND srid NOT IN (SELECT srid FROM spatial_ref_sys_aux)"
+  # sf cannot open an empty non-spatial query result.
+  if (dbExistsTable(con, "spatial_ref_sys_aux") &&
+      nrow(dbGetQuery(con, paste("SELECT srid", missing_aux))) > 0L) {
+    aux <- st_read(output, quiet = TRUE, query = paste("
+      SELECT srid, SridIsGeographic(srid) AS is_geographic, SridHasFlippedAxes(srid) AS has_flipped_axes,
+             SridGetSpheroid(srid) AS spheroid, SridGetPrimeMeridian(srid) AS prime_meridian,
+             SridGetDatum(srid) AS datum, SridGetProjection(srid) AS projection, SridGetUnit(srid) AS unit,
+             SridGetAxis_1_Name(srid) AS axis_1_name, SridGetAxis_1_Orientation(srid) AS axis_1_orientation,
+             SridGetAxis_2_Name(srid) AS axis_2_name, SridGetAxis_2_Orientation(srid) AS axis_2_orientation",
+      missing_aux))
+    dbAppendTable(con, "spatial_ref_sys_aux", aux)
+  }
+  dbExecute(
+    con,
+    "UPDATE spatial_ref_sys SET srtext = ?, auth_name = COALESCE(?, auth_name)
+     WHERE srid > 0 AND srid IN (SELECT srid FROM geometry_columns)
+       AND (? OR upper(auth_name) <> 'EPSG')",
+    params = list(wkt, if (iau) "IAU_2015" else NA_character_, !is.null(auth))
+  )
+}
+
+needs_wkt2_for_spherical_method <- function(crs) {
+  # Use WKT2 because WKT1 can lose the distinction between spherical and ellipsoidal methods.
+  methods <- c("Orthographic (Spherical)", "Lambert Azimuthal Equal Area (Spherical)", "PROJ mill")
+  any(vapply(methods, function(m) grepl(sprintf('METHOD["%s"', m), crs$wkt, fixed = TRUE), logical(1)))
+}
+
 fix_gpkg_crs_wkt <- function(gpkg, srs_code) {
   crs_obj <- st_crs(srs_code)
   auth <- extract_outer_authority(srs_code)
+  con <- dbConnect(SQLite(), gpkg)
+  on.exit(dbDisconnect(con), add = TRUE)
 
+  if (needs_wkt2_for_spherical_method(crs_obj)) {
+    # Modified projections and codes such as IGNF:MILLER need the local GeoPackage ID.
+    auth <- dbGetQuery(con, "SELECT srs_id AS code FROM gpkg_geometry_columns LIMIT 1")
+  }
   if (is.null(auth)) {
     warning("target SRS has no authority code; skip gpkg_spatial_ref_sys.definition_12_063 update.")
     return(invisible(NULL))
@@ -582,9 +668,6 @@ fix_gpkg_crs_wkt <- function(gpkg, srs_code) {
     warning(sprintf("authority code is not an integer (%s); skip gpkg_spatial_ref_sys.definition_12_063 update.", auth$code))
     return(invisible(NULL))
   }
-
-  con <- dbConnect(SQLite(), gpkg)
-  on.exit(dbDisconnect(con), add = TRUE)
 
   cols <- dbGetQuery(con, "PRAGMA table_info(gpkg_spatial_ref_sys);")$name
 
@@ -787,7 +870,8 @@ extract_wkt_parameters <- function(wkt) {
 }
 
 get_projection_center_lat_lon <- function(crs_obj) {
-  params <- extract_wkt_parameters(crs_obj$wkt)
+  angles <- wkt_angle_parameters(crs_obj$wkt)
+  params <- setNames(as.list(angles$value * angles$degrees_per_unit), normalize_param_name(angles$name))
 
   lat_keys <- c(
     "latitudeofnaturalorigin",
@@ -1010,21 +1094,27 @@ new_center_point_row <- function(center_lat, center_lon, east_lon = center_lon) 
   )
 }
 
+wkt_angle_parameters <- function(wkt) {
+  pat <- 'PARAMETER\\["([^"]+)",\\s*([-+0-9.eE]+),\\s*ANGLEUNIT\\["[^"]+",\\s*([-+0-9.eE]+)'
+  hits <- regmatches(wkt, gregexec(pat, wkt, perl = TRUE))[[1]]
+  if (!length(hits)) return(data.frame())
+  scale <- as.numeric(hits[4, ]) * 180 / pi
+  if (any(!is.finite(scale) | scale <= 0)) stop("Invalid WKT ANGLEUNIT conversion factor.")
+  # WKT rounds the radians-per-unit factors for degrees and grads.
+  for (exact in c(1, 0.9)) scale[abs(scale - exact) <= exact * 1e-14] <- exact
+  data.frame(name = hits[2, ], value = as.numeric(hits[3, ]), degrees_per_unit = scale)
+}
+
 replace_wkt_parameter_value <- function(wkt, param_names, new_value) {
-  if (is.null(wkt) || is.na(wkt) || !nzchar(wkt)) {
-    return(list(wkt = wkt, matched = NULL))
-  }
+  params <- wkt_angle_parameters(wkt)
+  i <- which(params$name %in% param_names)
+  if (!length(i)) return(list(wkt = wkt, matched = NULL))
 
-  value_txt <- format(as.numeric(new_value), scientific = FALSE, trim = TRUE, digits = 15)
-  for (param_name in param_names) {
-    pat <- sprintf('(PARAMETER\\["\\Q%s\\E",\\s*)([-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)', param_name)
-    if (grepl(pat, wkt, perl = TRUE)) {
-      out <- sub(pat, paste0('\\1', value_txt), wkt, perl = TRUE)
-      return(list(wkt = out, matched = param_name))
-    }
-  }
-
-  list(wkt = wkt, matched = NULL)
+  name <- params$name[i[1]]
+  value <- new_value / params$degrees_per_unit[i[1]]
+  value_txt <- format(value, scientific = FALSE, trim = TRUE, digits = 15)
+  pat <- sprintf('(PARAMETER\\["\\Q%s\\E",\\s*)[-+0-9.eE]+', name)
+  list(wkt = sub(pat, paste0('\\1', value_txt), wkt, perl = TRUE), matched = name)
 }
 
 override_projection_latitude_parameters <- function(crs_obj, lat_orig = NULL, lat_sp = NULL, lat_sp2 = NULL) {
@@ -1035,6 +1125,16 @@ override_projection_latitude_parameters <- function(crs_obj, lat_orig = NULL, la
   wkt <- crs_obj$wkt
   if (is.null(wkt) || is.na(wkt) || !nzchar(wkt)) {
     stop('Target CRS has no WKT; cannot apply projection parameter overrides.')
+  }
+
+  if (!is.null(lat_orig)) {
+    if (grepl('METHOD["Polar Stereographic (variant A)"', wkt, fixed = TRUE) && abs(lat_orig) != 90) {
+      stop("--lat-orig must be -90 or 90 for Polar Stereographic (variant A).")
+    }
+    equatorial <- c("Mercator (variant A)", "Mercator (Spherical)", "Popular Visualisation Pseudo Mercator")
+    if (lat_orig != 0 && any(vapply(sprintf('METHOD["%s"', equatorial), grepl, logical(1), x = wkt, fixed = TRUE))) {
+      stop("--lat-orig must be 0 for this Mercator projection.")
+    }
   }
 
   available <- names(extract_wkt_parameters(wkt))
@@ -1089,7 +1189,17 @@ override_projection_latitude_parameters <- function(crs_obj, lat_orig = NULL, la
     applied[[spec$key]] <- hit$matched
   }
 
-  list(crs = st_crs(out_wkt), applied = applied)
+  crs <- st_crs(out_wkt)
+  saved <- wkt_angle_parameters(crs$wkt)
+  for (spec in specs) {
+    if (is.null(spec$value)) next
+    i <- which(saved$name %in% spec$candidates)
+    if (length(i) != 1L ||
+        abs(saved$value[i] * saved$degrees_per_unit[i] - spec$value) > abs(spec$value) * 1e-14) {
+      stop(sprintf("Could not verify a unique --%s value of %s in the CRS.", gsub("_", "-", spec$key), spec$value))
+    }
+  }
+  list(crs = crs, applied = applied)
 }
 
 check_meters_units <- function(crs_obj, projected) {
@@ -1943,7 +2053,7 @@ if (!is.null(opts[["raster"]])) {
     stop("--raster supplies both CRS and extent. Use either --raster or -srs with optional -e.")
   }
   if (!is.null(opts[["input-mesh"]]) || identical(out_info$format, "ply")) {
-    stop("--raster requires GeoPackage or SpatiaLite output and conflicts with --input-mesh.")
+    stop("--raster requires GeoPackage, SpatiaLite or GeoParquet output and conflicts with --input-mesh.")
   }
   if (any(c("lat-orig", "lat-sp", "lat-sp2") %in% names(opts))) {
     stop("Choose either --raster or -srs with projection overrides.")
@@ -1962,7 +2072,12 @@ if (!is.null(opts[["raster"]])) {
 if (!identical(out_info$format, "ply") && (is.null(proj_crs) || !nzchar(trimws(proj_crs)))) {
   stop("-s/-srs/--srs is required for 2D output unless using --raster. Specify a CRS code, PROJ/WKT string, or .wkt/.prj file (e.g. -srs IAU_2015:30100 for Moon).")
 }
-is_gpkg   <- out_info$is_gpkg
+is_parquet <- out_info$format == "geoparquet"
+if (is_parquet && (!requireNamespace("arrow", quietly = TRUE) || packageVersion("arrow") < "21.0.0" ||
+                   !requireNamespace("jsonlite", quietly = TRUE))) {
+  stop("GeoParquet 2.0 output requires arrow >= 21 and jsonlite.")
+}
+is_gpkg   <- out_info$is_gpkg || is_parquet  # Stage both layers before the Arrow export.
 layer     <- get_optional(opts, "layer", NULL)
 if (is.null(layer)) {
   layer <- "grid"
@@ -2067,6 +2182,21 @@ crs_geo  <- st_crs(geo_crs)
 west_positive <- grepl('AXIS[[]"[^"]+",[[:space:]]*west', crs_geo$wkt)
 crs_proj <- st_crs(proj_crs)
 projected <- !is_geographic_input(proj_crs)
+if (isTRUE(crs_proj$IsGeographic)) {
+  # Read the horizontal axes, since the prime meridian can use a different unit.
+  pat <- 'ORDER\\[[12]\\],\\s*ANGLEUNIT\\["[^"]+",\\s*([-+0-9.eE]+)'
+  axes <- regmatches(crs_proj$wkt, gregexec(pat, crs_proj$wkt, perl = TRUE))[[1]]
+  if (!length(axes) || any(abs(as.numeric(axes[2, ]) * 180 / pi - 1) > 1e-14)) {
+    stop(sprintf("Geographic output CRS must use degrees (got '%s'). Use a degree-based geographic CRS or a projected CRS.",
+                 crs_proj$units_gdal))
+  }
+}
+if (projected && !is_meters && !identical(crs_geo$units_gdal, "degree")) {
+  # Grid samples use degrees. Change only the geographic axes, not the prime meridian.
+  axes <- gsub('(ORDER\\[[12]\\],\\s*)ANGLEUNIT\\["[^"]+",\\s*[-+0-9.eE]+(?:,\\s*ID\\[[^]]+\\])?\\]',
+               '\\1ANGLEUNIT["degree",0.0174532925199433]', crs_geo$wkt, perl = TRUE)
+  crs_geo <- st_crs(sub(',\\s*ID\\[[^]]+\\](?=\\s*\\]\\s*$)', '', axes, perl = TRUE))
+}
 if (!is.null(frame)) {
   frame <- raster_bounds(frame, crs_proj, crs_geo, is_meters, projected, mer_step, par_step, raster_tolerance)
   lon_min <- frame$extent[1]
@@ -2078,11 +2208,16 @@ if (!is.null(frame)) {
 if ((!is.null(lat_orig) || !is.null(lat_sp) || !is.null(lat_sp2)) && !projected) {
   stop("--lat-orig/--lat-sp/--lat-sp2 require a projected target CRS.")
 }
+use_wkt2 <- needs_wkt2_for_spherical_method(crs_proj)
 applied_overrides <- list()
 if (projected && (!is.null(lat_orig) || !is.null(lat_sp) || !is.null(lat_sp2))) {
   ov <- override_projection_latitude_parameters(crs_proj, lat_orig = lat_orig, lat_sp = lat_sp, lat_sp2 = lat_sp2)
   crs_proj <- ov$crs
   applied_overrides <- ov$applied
+  if (!out_info$is_gpkg || use_wkt2) {
+    # A modified projection no longer has the original authority code.
+    crs_proj <- st_crs(sub(',\\s*ID\\[[^]]+\\](?=\\s*\\]\\s*$)', '', crs_proj$wkt, perl = TRUE))
+  }
 }
 qview <- isTRUE(get_optional(opts, "qview", FALSE))
 if (is_meters) {
@@ -2123,7 +2258,7 @@ if (isTRUE(opts[["dry-run"]])) {
                        isTRUE(opts[["no-duplicate-endpoint"]]), raster = !is.null(frame))
   if (est$lines == 0) stop("No grid line falls inside the extent.")
   cat(sprintf("Dry run: %s\n", output))
-  cat(sprintf("Format: %s; units: %s\n", if (is_gpkg) "gpkg" else "spatialite", units))
+  cat(sprintf("Format: %s; units: %s\n", out_info$format, units))
   show_wkt(crs_proj)
   extent <- c(lon_min, lat_max, lon_max, lat_min)
   if (!is.null(frame)) extent <- sprintf("%.15g", extent)
@@ -2146,21 +2281,33 @@ final_output <- output
 staging <- tempfile(pattern = ".mkgraticule-", tmpdir = outdir)
 if (!dir.create(staging)) stop("Cannot create staging directory.")
 on.exit(unlink(staging, recursive = TRUE), add = TRUE)
-output <- file.path(staging, basename(final_output))
+staged <- file.path(staging, basename(final_output))
+output <- if (is_parquet) paste0(staged, ".gpkg") else staged
 
 finish_output <- function() {
+  if (!is_gpkg) {
+    fix_spatialite_crs_wkt(output, crs_proj$wkt)
+  } else if (out_info$is_gpkg && use_wkt2) {
+    fix_gpkg_crs_wkt(output, crs_proj$wkt)
+  } else if (out_info$is_gpkg && length(applied_overrides) > 0L) {
+    cat("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.\n")
+  } else if (out_info$is_gpkg) {
+    fix_gpkg_crs_wkt(output, proj_crs)
+  }
   saved <- st_read(output, layer = layer, quiet = TRUE)
   empty <- sum(st_is_empty(saved))
   if (nrow(saved) == empty) stop("No non-empty grid lines were saved; the existing output is unchanged.")
-  point_count <- if (point_layer %in% st_layers(output)$name) {
-    nrow(st_read(output, layer = point_layer, quiet = TRUE))
-  } else 0L
+  points <- if (point_layer %in% st_layers(output)$name) {
+    st_read(output, layer = point_layer, quiet = TRUE)
+  } else data.frame()
+  point_count <- nrow(points)
+  values <- NULL
   if (isTRUE(opts[["metadata"]])) {
     record <- list(
       version = VERSION, implementation = "R",
       created_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
       command = paste(shQuote(args), collapse = " "),
-      outfile = final_output, format = if (is_gpkg) "gpkg" else "spatialite",
+      outfile = final_output, format = out_info$format,
       srs = proj_crs, crs_wkt = crs_proj$wkt, units = units,
       extent = c(lon_min, lat_max, lon_max, lat_min), grid = c(mer_step, par_step),
       res = c(vstep_lon, vstep_lat), major = c(major_mer_step, major_par_step),
@@ -2174,6 +2321,10 @@ finish_output <- function() {
     }
     if (!is_meters) record <- c(record, list(skipfailures = skip, partial_reprojection = partial))
     values <- metadata_values(record)
+  }
+  if (is_parquet) {
+    write_geoparquet(staged, saved, points, layer, point_layer, crs_proj, values)
+  } else if (!is.null(values)) {
     con <- dbConnect(SQLite(), output)
     tryCatch({
       dbExecute(con, "CREATE TABLE mkgraticule_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -2183,7 +2334,7 @@ finish_output <- function() {
   if (any(file.exists(paste0(final_output, c("-wal", "-shm", "-journal"))))) {
     stop("Output has SQLite journal files; close applications using it before retrying.")
   }
-  if (!file.rename(output, final_output)) {
+  if (!file.rename(staged, final_output)) {
     stop(sprintf("Cannot replace '%s'; the existing output is unchanged. Close applications using it and retry.", final_output))
   }
   cat(sprintf("Output: %s\n", final_output))
@@ -2196,7 +2347,7 @@ finish_output <- function() {
   }
   cat(sprintf("Saved line features: %d (empty: %d)\n", nrow(saved), empty))
   cat(sprintf("Saved point features: %d\n", point_count))
-  if (qview) quick_view(final_output, layer, if (point_count > 0L) point_layer else NULL)
+  if (qview) quick_view(if (is_parquet) output else final_output, layer, if (point_count > 0L) point_layer else NULL)
 }
 
 if (identical(units, "meters")) {
@@ -2270,14 +2421,6 @@ if (identical(units, "meters")) {
                               driver = "SQLite", dataset_options = "SPATIALITE=YES",
                               layer_options = "SPATIAL_INDEX=YES",
                               delete_layer = TRUE, quiet = TRUE))
-  }
-
-  if (is_gpkg) {
-    if (length(applied_overrides) > 0L) {
-      cat("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.\n")
-    } else {
-      fix_gpkg_crs_wkt(output, proj_crs)
-    }
   }
 
   print_separator(term_width)
@@ -2481,14 +2624,6 @@ if (length(point_rows) > 0L) {
                               driver = "SQLite",
                               layer_options = "SPATIAL_INDEX=YES",
                               delete_layer = TRUE, quiet = TRUE))
-  }
-}
-
-if (is_gpkg) {
-  if (length(applied_overrides) > 0L) {
-    cat("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.\n")
-  } else {
-    fix_gpkg_crs_wkt(output, proj_crs)
   }
 }
 
