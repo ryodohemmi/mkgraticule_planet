@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [2.4.1] - 2026-12-31
+## [2.4.1] - 2027-01-01
 
 ### Changed
 
@@ -12,10 +12,17 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Python and R now stop before creating a degree grid in an ellipsoidal Equidistant Cylindrical CRS (EPSG method 1028) when PROJ is older than 9.8.0. The check also applies to `--raster` and `--dry-run`, and an existing output file is left unchanged. Those PROJ versions use spherical formulas without a warning and can misplace coordinates by up to about 25 km on Earth and Mars, and by thousands of kilometres on strongly flattened planets such as Jupiter and Saturn. For example, the 60° parallel in `IAU_2015:49912` was at a northing of 3573793.4 m instead of 3550352.5 m. **Regenerate affected grids made with PROJ older than 9.8.0**, whichever mkgraticule_planet version or implementation you used.
-  - Affected CRSs include `IAU_2015:49911`, `49912`, `49916`, `49917`, `39911` and `39916`, the corresponding CRSs of other flattened bodies such as `IAU_2015:59912` (Jupiter) and `69912` (Saturn), and `EPSG:4087`. PROJ strings, WKT and raster CRSs with the same method on a non-spherical ellipsoid are also affected.
+- Python and R now stop before creating a degree grid in an ellipsoidal Equidistant Cylindrical CRS (EPSG method 1028) when PROJ is older than 9.8.0. The check also applies to `--raster` and `--dry-run`, and an existing output file is left unchanged.
+  - This is a preventive check for an upstream issue. mkgraticule_planet relies on PROJ for coordinate transformations through GDAL (Python) and sf (R). Before version 9.8.0, PROJ silently applied spherical formulas to this ellipsoidal projection. [PROJ 9.8.0](https://github.com/OSGeo/PROJ/releases/tag/9.8.0) added the ellipsoidal formulas ([OSGeo/PROJ#4656](https://github.com/OSGeo/PROJ/pull/4656)).
+  - For the Earth and Mars CRSs listed below, positions can be off by up to about 25 km. Errors can be larger with custom projection parameters, and reach thousands of kilometres on strongly flattened planets such as Jupiter and Saturn. For example, the 60° parallel in `IAU_2015:49912` was at a northing of 3573793.4 m instead of 3550352.5 m.
+  - Whether an existing grid is affected depends on the PROJ version used to make it, not on the mkgraticule_planet version or implementation. **Regenerate affected grids made with PROJ older than 9.8.0.**
+  - Every CRS that uses this method on a non-spherical ellipsoid is affected, including PROJ strings, WKT and raster CRSs. Examples are `IAU_2015:49911`, `49912`, `49916`, `49917`, `39911` and `39916`, the corresponding CRSs of other flattened bodies such as `IAU_2015:59912` (Jupiter) and `69912` (Saturn), `EPSG:4087`, `ESRI:54001` and `IGNF:GEOPORTALFXX`. GDAL replaces the deprecated `EPSG:4088` and `EPSG:32663` with `EPSG:4087` by default, so they are affected too.
   - CRSs on a sphere, such as `IAU_2015:49910`, and grids made with `-u meters` are not affected.
   - Generation records do not include the PROJ version. If you do not know which version made a grid, regenerate it with PROJ 9.8.0 or newer.
+
+### Known issues
+
+- GeoPackages written by the R script lose PROJ options that derive a sphere from an ellipsoid, such as `+R_A` and `+R_V`. The grid coordinates are correct, but the saved CRS does not match them, so the grid is displaced from other data. In tests with `+R_A` and `+R_V` on WGS84, the northing difference at 50°N was about 6 to 26 km. **Updating PROJ does not fix this.** Use SpatiaLite or GeoParquet output in R, or use Python. This also affects v2.4.0 and earlier. See [Sphere options in R GeoPackages](docs/projected-crs.md#sphere-options-in-r-geopackages).
 
 ## [2.4.0] - 2026-12-31
 

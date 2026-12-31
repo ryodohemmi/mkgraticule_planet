@@ -112,13 +112,41 @@ For a compact summary of conda download size and post-install environment size f
 
 Degree grids in an Equidistant Cylindrical CRS (EPSG method 1028) on a
 non-spherical ellipsoid require PROJ 9.8.0 or newer in both Python and R.
-Examples are `IAU_2015:49911`, `49912`, `49916`, `49917`, `39911`, `39916` and
-`EPSG:4087`. The same applies to PROJ strings, WKT and raster CRSs that use this
-method. Earlier PROJ versions use spherical formulas and can misplace
-coordinates by up to about 25 km on Earth and Mars, and by thousands of
-kilometres on Jupiter and Saturn, so v2.4.1 and later stop with an error.
+This applies to every CRS that uses the method, including PROJ strings, WKT and
+raster CRSs. Examples, not a complete list:
+
+- `IAU_2015:49911`, `49912`, `49916`, `49917`, `39911` and `39916`
+- the corresponding CRSs of other flattened bodies, such as `IAU_2015:59912`
+  (Jupiter) and `69912` (Saturn)
+- `EPSG:4087`, which GDAL also uses by default for the deprecated `EPSG:4088`
+  and `EPSG:32663`
+- `ESRI:54001` and `IGNF:GEOPORTALFXX`
+
+mkgraticule_planet relies on PROJ for coordinate transformations through GDAL
+(Python) and sf (R). Before version 9.8.0, PROJ silently applied spherical
+formulas to this ellipsoidal projection. [PROJ 9.8.0](https://github.com/OSGeo/PROJ/releases/tag/9.8.0)
+added the ellipsoidal formulas ([OSGeo/PROJ#4656](https://github.com/OSGeo/PROJ/pull/4656)).
+The same coordinates therefore differ between PROJ versions, as discussed in
+[OSGeo/PROJ#4860](https://github.com/OSGeo/PROJ/issues/4860). As a preventive
+measure, v2.4.1 and later check for this issue before generating an affected
+degree grid and stop with an error.
+
+For the Earth and Mars CRSs above, positions from earlier PROJ versions can be
+off by up to about 25 km. Errors can be larger with custom projection parameters,
+and reach thousands of kilometres on Jupiter and Saturn.
+
+Whether an existing grid is affected depends on the PROJ version used to make
+it, not on the mkgraticule_planet version or implementation. **Regenerate
+affected grids made with PROJ older than 9.8.0.** Generation records do not
+include the PROJ version. If you do not know which version made a grid,
+regenerate it.
+
 CRSs on a sphere, such as `IAU_2015:49910`, and `-u meters` grids work with
-earlier versions.
+earlier versions. Degree grids from PROJ strings that derive a sphere from an
+ellipsoid, such as `+proj=eqc +ellps=WGS84 +R_A`, also require PROJ 9.8.0. In R,
+these strings have a
+[separate GeoPackage issue](projected-crs.md#sphere-options-in-r-geopackages)
+that updating PROJ does not fix.
 
 The Conda package requires PROJ 9.8.0 or newer from v2.4.1. In an older
 environment, `conda update mkgraticule-planet` alone may stay at v2.4.0 build 0,

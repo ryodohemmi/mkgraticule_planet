@@ -992,6 +992,332 @@ class SharedCLI:
                 self.assertTrue(output.exists())
                 output.unlink()
 
+    def equidistant_cylindrical_wkt(self, method, crs="EPSG:4087", remark=None, name="Custom"):
+        """WKT file without identifiers except those in the given METHOD.
+
+        GDAL would replace a CRS that keeps the name of EPSG:4087 with the registered definition.
+        """
+        srs = osr.SpatialReference()
+        srs.SetFromUserInput(crs)
+        wkt = re.sub(r',\s*ID\["[^"]+",\d+\]', "", srs.ExportToWkt(["FORMAT=WKT2_2019"]))
+        wkt, count = re.subn(r'METHOD\["Equidistant Cylindrical[^"]*"\]', lambda _: method, wkt)
+        self.assertEqual(count, 1)
+        wkt = re.sub(r'^PROJCRS\["[^"]*"', lambda _: f'PROJCRS["{name}"', wkt)
+        if remark:
+            wkt = f'{wkt[:-1]},REMARK["{remark}"]]'
+        path = self.work / "method.wkt"
+        path.write_text(wkt, encoding="utf-8")
+        return path
+
+    def test_old_proj_check_matches_method_as_proj_does(self):
+        # PROJ accepts many spellings and identifiers for this method. One that
+        # PROJ accepts but the check misses silently gives a wrong grid.
+        options = ("-g", 30, 30, "-r", 10, 10, "-e", 0, 60, 60, 0)
+        output = self.work / "grid.gpkg"
+        folder = self.work / "new"
+        for method, remark in (
+            ('METHOD["Equidistant Cylindrical"]', None),
+            ('METHOD["Equidistant  Cylindrical"]', None),
+            ('METHOD["(Equi-distant/CYLINDRICAL.&,)_"]', None),
+            ('METHOD["Equidistant Cylindrical (3D)"]', None),
+            ('METHOD["Equidistant + Cylindrical"]', None),
+            ('METHOD["Equidistant Cylindrical Height"]', None),
+            ('METHOD["Equidistant Zone Cylindrical"]', None),
+            ('METHOD["\u00e9quidistant Cylindrical"]', None),
+            ('METHOD["Renamed",ID["EPSG",1028]]', None),
+            ('METHOD["Renamed",ID["EPSG",01028]]', None),
+            ('METHOD["Renamed",ID["EPSG",1028,"12.0"]]', None),
+            ('METHOD["Renamed",ID["EPSG",1028],ID["X",123]]', None),
+            ('METHOD["Renamed",ID["X",123],ID["EPSG",1028]]', None),
+            ('METHOD["Renamed ""quoted""",ID["EPSG",1028]]', None),
+            ('METHOD["Equidistant Cylindrical",ID["EPSG",9999]]', None),
+            # The name and the identifier disagree. PROJ still uses the ellipsoid.
+            ('METHOD["Equidistant Cylindrical",ID["EPSG",1029]]', None),
+            ('METHOD["Equidistant Cylindrical",ID["EPSG",9823]]', None),
+            ('METHOD["Equidistant Cylindrical (Spherical)",ID["EPSG",1028]]', None),
+            # PROJ passes these names on as a PROJ string.
+            ('METHOD["PROJ eqc"]', None),
+            ('METHOD["PROJ eqc lat_ts=20"]', None),
+            # Free text does not turn the ellipsoid into a sphere.
+            ('METHOD["Equidistant Cylindrical"]', "Not +proj=eqc +R_A"),
+        ):
+            with self.subTest(method=method, remark=remark):
+                wkt = self.equidistant_cylindrical_wkt(method, remark=remark)
+                # The result shows how PROJ reads this method.
+                self.run_cli("-srs", wkt, *options, output)
+                self.assertAlmostEqual(self.read_parallel(output, 60)[1].GetY(0),
+                                       self.meridian_arc(6378137, 298.257223563, 60), delta=1e-3)
+                output.write_bytes(b"original")
+                with patch.object(self, "command", self.with_proj("9.7.1")):
+                    log = self.run_cli("-srs", wkt, *options, output, success=False)
+                    self.assertIn("require PROJ >= 9.8.0", log)
+                self.assertEqual(output.read_bytes(), b"original")
+                self.assertFalse(list(self.work.glob(".mkgraticule-*")))
+                output.unlink()
+        with patch.object(self, "command", self.with_proj("9.7.1")):
+            for flags in ((), ("--dry-run",)):
+                log = self.run_cli("-srs", wkt, *options, *flags, folder / "grid.gpkg", success=False)
+                self.assertIn("require PROJ >= 9.8.0", log)
+                self.assertFalse(folder.exists())
+
+    def test_old_proj_check_finds_method_in_any_crs(self):
+        # The check must not depend on the CRS type, datum or grid files.
+        base = self.equidistant_cylindrical_wkt('METHOD["Equidistant Cylindrical (3D)"]').read_text(encoding="utf-8")
+        derived = self.work / "derived.wkt"
+        metre = 'LENGTHUNIT["metre",1]'
+        derived.write_text(
+            f'DERIVEDPROJCRS["Derived",BASE{base[:base.index(",CS[")]}],'
+            'DERIVINGCONVERSION["Same",METHOD["Affine parametric transformation",ID["EPSG",9624]],'
+            f'PARAMETER["A0",0,{metre},ID["EPSG",8623]],PARAMETER["A1",1,SCALEUNIT["coefficient",1],ID["EPSG",8624]],'
+            f'PARAMETER["A2",0,SCALEUNIT["coefficient",1],ID["EPSG",8625]],PARAMETER["B0",0,{metre},ID["EPSG",8639]],'
+            'PARAMETER["B1",0,SCALEUNIT["coefficient",1],ID["EPSG",8640]],'
+            'PARAMETER["B2",1,SCALEUNIT["coefficient",1],ID["EPSG",8641]]],'
+            f'CS[Cartesian,2],AXIS["x",east],AXIS["y",north],{metre}]', encoding="utf-8")
+        # Brackets and keywords inside a name are not part of the structure.
+        quoted = self.equidistant_cylindrical_wkt(
+            'METHOD["Renamed ],CS[",ID["EPSG",1028]]', name='A "" CONVERSION[ ],CS[ B')
+        # PROJ uses the string in this remark instead of the method.
+        srs = osr.SpatialReference()
+        srs.SetFromUserInput("+proj=merc +ellps=WGS84")
+        embedded = self.work / "embedded.wkt"
+        embedded.write_text(srs.ExportToWkt(["FORMAT=WKT2_2019"])[:-1]
+                            + ',REMARK["PROJ CRS string: +proj=eqc +ellps=WGS84"]]', encoding="utf-8")
+        wgs84, clarke = (6378137, 298.257223563), (6378206.4, 294.978698213898)
+        options = ("-g", 30, 30, "-r", 10, 10, "-e", 0, 60, 60, 0)
+        output = self.work / "grid.gpkg"
+        for name, crs, ellipsoid in (
+            ("derived", derived, wgs84),
+            ("keywords in names", quoted, wgs84),
+            ("embedded PROJ string", embedded, wgs84),
+            ("compound with a geoid height", "EPSG:4087+5773", wgs84),
+            ("bound", "+proj=eqc +ellps=WGS84 +towgs84=0,0,0", wgs84),
+            ("datum with grid shifts", "+proj=eqc +datum=NAD27", clarke),
+        ):
+            with self.subTest(name=name):
+                self.run_cli("-srs", crs, *options, output)
+                self.assertAlmostEqual(self.read_parallel(output, 60)[1].GetY(0),
+                                       self.meridian_arc(*ellipsoid, 60), delta=1e-3)
+                output.unlink()
+                with patch.object(self, "command", self.with_proj("9.7.1")):
+                    log = self.run_cli("-srs", crs, *options, output, success=False)
+                self.assertIn("require PROJ >= 9.8.0", log)
+                self.assertFalse(output.exists())
+        # The longitude range is invalid, so this also shows that the check runs first.
+        raster = self.work / "method.vrt"
+        raster.write_text(f'<VRTDataset rasterXSize="10" rasterYSize="10"><SRS>{base}</SRS>'
+                          '<GeoTransform>24000000,1000,0,1000000,0,-1000</GeoTransform>'
+                          '<VRTRasterBand dataType="Byte" band="1"/></VRTDataset>', encoding="utf-8")
+        ds = gdal.Open(str(raster))
+        self.assertIn('"Equidistant Cylindrical (3D)"', ds.GetSpatialRef().ExportToWkt(["FORMAT=WKT2_2019"]))
+        ds = None
+        with patch.object(self, "command", self.with_proj("9.7.1")):
+            self.assertIn("require PROJ >= 9.8.0", self.run_cli("--raster", raster, output, success=False))
+
+    @staticmethod
+    def wkt2(definition, remark=None):
+        """WKT2 of a CRS, optionally with a PROJ string in its own remark."""
+        srs = osr.SpatialReference()
+        srs.SetFromUserInput(definition)
+        wkt = srs.ExportToWkt(["FORMAT=WKT2_2019"])
+        return f'{wkt[:-1]},REMARK["PROJ CRS string: {remark}"]]' if remark else wkt
+
+    def bound_wkt(self, source, target="+proj=longlat +datum=WGS84 +lon_wrap=180"):
+        """The structure that pyproj's BoundCRS writes. GDAL keeps the target's PROJ string in a remark."""
+        shifts = "".join(f'PARAMETER["{axis}-axis translation",{value},ID["EPSG",{code}]],'
+                         for axis, value, code in (("X", -87, 8605), ("Y", -98, 8606), ("Z", -121, 8607)))
+        return (f'BOUNDCRS[SOURCECRS[{source}],TARGETCRS[{self.wkt2(target)}],ABRIDGEDTRANSFORMATION["To WGS 84",'
+                f'METHOD["Geocentric translations (geog2D domain)",ID["EPSG",9603]],{shifts[:-1]}]]')
+
+    @staticmethod
+    def compound_wkt(horizontal, vertical="", remark=""):
+        vertical, remark = (f',REMARK["PROJ CRS string: {text}"]' if text else "" for text in (vertical, remark))
+        return (f'COMPOUNDCRS["Compound",{horizontal},VERTCRS["Height",VDATUM["Height"],CS[vertical,1],AXIS["up",up],'
+                f'LENGTHUNIT["metre",1]{vertical}]{remark}]')
+
+    def test_old_proj_check_reads_the_remark_of_the_projection(self):
+        # A PROJ string replaces the method only in the projected CRS itself. Reading
+        # the one of another CRS hid the 25 km error or blocked other projections.
+        eqc, merc = "+proj=eqc +ellps=WGS84", "+proj=merc +ellps=WGS84"
+        intl = self.wkt2("+proj=eqc +ellps=intl")
+        # GDAL removes these spaces from a PROJ string, but not from an extension in WKT1.
+        srs = osr.SpatialReference()
+        srs.SetFromUserInput(merc)
+        spaced = srs.ExportToWkt(["FORMAT=WKT1_GDAL"])[:-1] + ',EXTENSION["PROJ4","+proj = eqc"]]'
+        self.assertIn('REMARK["PROJ CRS string: +proj = eqc"]', self.wkt2(spaced))
+        expected = {
+            self.bound_wkt(intl): True,
+            self.bound_wkt(intl, "+proj=longlat +datum=WGS84 +over"): True,
+            self.bound_wkt(self.wkt2("+proj=merc +ellps=intl")): False,
+            self.bound_wkt(self.wkt2("+proj=merc +ellps=intl")).replace("+proj=longlat", "+proj=eqc"): False,
+            self.bound_wkt(self.wkt2("+proj=eqc +ellps=intl", "+proj=merc +ellps=intl")): False,
+            self.bound_wkt(self.wkt2("+proj=merc +ellps=intl", "+proj=eqc +ellps=intl")): True,
+            self.bound_wkt(self.wkt2("ESRI:54002")): False,
+            self.wkt2(eqc, merc): False,
+            self.wkt2(merc, eqc): True,
+            self.compound_wkt(self.wkt2(eqc), vertical=merc): True,
+            self.compound_wkt(self.wkt2(eqc), remark=merc): True,
+            self.compound_wkt(self.wkt2(merc), vertical=eqc): False,
+            self.compound_wkt(self.wkt2(merc), remark=eqc): False,
+            self.compound_wkt(self.wkt2(eqc, merc), vertical=eqc, remark=eqc): False,
+            self.compound_wkt(self.wkt2(merc, eqc), vertical=merc, remark=merc): True,
+            self.compound_wkt(self.bound_wkt(intl), vertical=merc): True,
+            # Brackets and keywords inside a name are not part of the structure.
+            self.compound_wkt(self.wkt2(eqc).replace(
+                'PROJCRS["unknown"', 'PROJCRS["] ""REMARK["" TARGETCRS[ CONVERSION[ ],CS["'), vertical=merc): True,
+            # PROJ allows spaces around the equals sign and uses the first projection.
+            spaced: True,
+            "+proj=merc +proj=eqc +ellps=WGS84 +over": False,
+            # A string without a projection leaves the method in place.
+            "EPSG:4087+5773": True,
+            "+init=epsg:4087 +over": True,
+        }
+        self.assertEqual(dict(zip(expected, self.recognizes(expected))), expected)
+        with osr.ExceptionMgr():
+            for definition, answer in expected.items():
+                srs = osr.SpatialReference()
+                srs.SetFromUserInput(definition)
+                if definition.startswith("BOUNDCRS["):
+                    srs.SetFromUserInput(json.dumps(json.loads(srs.ExportToPROJJSON())["source_crs"]))
+                elif srs.IsCompound():
+                    srs.StripVertical()
+                base = srs.CloneGeogCS()
+                for crs in (srs, base):
+                    crs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+                y = osr.CoordinateTransformation(base, srs).TransformPoint(0, 60)[1]
+                with self.subTest(definition=definition):
+                    # 60 degrees is near 6654 km here and 8363 km in Mercator.
+                    self.assertEqual(y < 7e6 and "54002" not in definition and "(Spherical)" not in definition, answer)
+
+    def test_old_proj_check_reads_embedded_proj_string(self):
+        # GDAL keeps this PROJ string in the WKT. Its datum shift moves the grid
+        # by about a metre, which must not hide the 25 km error of old PROJ versions.
+        definition = "+proj=eqc +ellps=WGS84 +towgs84=1,2,3 +lon_wrap=180"
+        srs = osr.SpatialReference()
+        srs.SetFromUserInput(definition)
+        text = srs.ExportToWkt(["FORMAT=WKT2_2019"])
+        self.assertIn("+lon_wrap=180", text)
+        wkt = self.work / "embedded.wkt"
+        wkt.write_text(text, encoding="utf-8")
+        raster = self.tile((0, 600000, 0, 6000000, 0, -600000), 10, 10, definition)
+        bound = self.work / "bound.wkt"
+        bound.write_text(self.bound_wkt(self.wkt2("+proj=eqc +ellps=intl")), encoding="utf-8")
+        grid = ("-g", 30, 30, "-r", 10, 10)
+        extent = ("-e", 0, 60, 60, 0)
+        output = self.work / "grid.gpkg"
+        self.run_cli("-srs", definition, *grid, *extent, output)
+        self.assertAlmostEqual(self.read_parallel(output, 60)[1].GetY(0),
+                               self.meridian_arc(6378137, 298.257223563, 60), delta=10)
+        output.write_bytes(b"original")
+        with patch.object(self, "command", self.with_proj("9.7.1")):
+            for options in (("-srs", definition, *extent), ("-srs", wkt, *extent, "--dry-run"), ("--raster", raster),
+                            ("-srs", bound, *extent), ("-srs", bound, *extent, "--dry-run")):
+                with self.subTest(options=options):
+                    self.assertIn("require PROJ >= 9.8.0", self.run_cli(*options, *grid, output, success=False))
+                    self.assertEqual(output.read_bytes(), b"original")
+            self.run_cli("-srs", definition.replace("eqc", "merc"), *grid, *extent, output)
+            self.assertNotEqual(output.read_bytes(), b"original")
+
+    def test_recognizes_equidistant_cylindrical(self):
+        # Evenly spaced parallels, as old PROJ versions give for the ellipsoid
+        even = self.equidistant_cylindrical_wkt('METHOD["PROJ eqc R_A"]').read_text(encoding="utf-8")
+        # Datum shifts, large offsets and a derived sphere do not change the projection.
+        expected = {
+            even: True,
+            "+proj=eqc +datum=OSGB36 +over": True,
+            "+proj=eqc +datum=NAD27 +over": True,
+            "+proj=eqc +ellps=intl +towgs84=-87,-98,-121 +over": True,
+            "+proj=eqc +ellps=clrk66 +towgs84=-8,160,176 +lon_wrap=180": True,
+            "+proj=eqc +ellps=WGS84 +towgs84=0,0,0 +R_A": True,
+            "+ellps=WGS84 +towgs84=0,0,0 +proj=eqc +R_V": True,
+            "+proj=eqc +ellps=WGS84 +lat_0=-55 +lat_ts=-67 +x_0=7112309662751 +y_0=9148586816844": True,
+            "+proj=merc +ellps=WGS84 +towgs84=1,2,3 +over": False,
+            "+proj=moll +datum=OSGB36 +over": False,
+            "+proj=ob_tran +o_proj=eqc +o_lon_p=0 +o_lat_p=60 +ellps=WGS84 +over": False,
+            # This scale puts 60 degrees north, but not 30, where Equidistant Cylindrical has it.
+            "+proj=merc +ellps=WGS84 +k=0.7956848834032088": False,
+            # The tested points are on the far side of the globe.
+            "+proj=ortho +ellps=WGS84 +lat_0=-90": False,
+        }
+        self.assertEqual(dict(zip(expected, self.recognizes(expected))), expected)
+
+    def test_recognizes_equidistant_cylindrical_without_test_conversion(self):
+        # A failed test conversion says nothing about the method, so EPSG 1028
+        # must still be recognized and other projections must stay usable.
+        expected = {"EPSG:4087": True, "IAU_2015:49912": True, "EPSG:32631": False,
+                    "+proj=ortho +ellps=WGS84 +lat_0=-90": False}
+        for identifiers in ('ID["X",1],ID["EPSG",1028]', 'ID["EPSG",01028]'):
+            path = self.equidistant_cylindrical_wkt(f'METHOD["Renamed",{identifiers}]')
+            expected[path.read_text(encoding="utf-8")] = True
+        for failure in self.conversion_failures:
+            with self.subTest(failure=failure):
+                self.assertEqual(dict(zip(expected, self.recognizes(expected, failure))), expected)
+
+    def test_old_proj_check_ignores_other_methods(self):
+        # Blocking these would stop grids that the check is not meant for.
+        utm = osr.SpatialReference()
+        utm.ImportFromEPSG(32631)
+        misleading = self.work / "utm.wkt"
+        misleading.write_text(
+            utm.ExportToWkt(["FORMAT=WKT2_2019"])[:-1].replace("WGS 84 / UTM zone 31N", "Equidistant Cylindrical")
+            .replace("UTM zone 31N", "Equidistant-Cylindrical")
+            .replace('ID["EPSG",32631]', 'ID["EPSG",1028]')
+            .replace('METHOD["Transverse Mercator",ID["EPSG",9807]]', 'METHOD["Transverse Mercator",ID["X",1028]]')
+            + ',REMARK["METHOD[""Equidistant Cylindrical"",ID[""EPSG"",1028]] +proj=eqc"]]', encoding="utf-8")
+        for text in ('CONVERSION["Equidistant-Cylindrical"', 'METHOD["Transverse Mercator",ID["X",1028]]', ',ID["EPSG",1028],'):
+            self.assertIn(text, misleading.read_text(encoding="utf-8"))
+        output = self.work / "grid.gpkg"
+        for name, crs in (
+            ("spherical name", ('METHOD["Equidistant Cylindrical (Spherical)"]',)),
+            ("spherical identifier", ('METHOD["Equidistant Cylindrical (Spherical)",ID["EPSG",1029]]',)),
+            ("old spherical identifier", ('METHOD["Equidistant Cylindrical (Spherical)",ID["EPSG",9823]]',)),
+            ("sphere", ('METHOD["Equidistant-Cylindrical"]', "IAU_2015:49910")),
+            ("sphere with a PROJ method", ('METHOD["PROJ eqc"]', "IAU_2015:49910")),
+            ("other PROJ method", ('METHOD["PROJ eqdc lat_1=20 lat_2=60"]',)),
+            ("spherical code", "ESRI:54002"),
+            ("sphere radius", "+proj=eqc +ellps=WGS84 +R=6371000"),
+            ("conic", "+proj=eqdc +ellps=WGS84 +lat_1=20 +lat_2=60"),
+            # On their central meridian, these match the spacing of Equidistant Cylindrical.
+            ("sinusoidal", "+proj=sinu +ellps=WGS84 +lon_0=10"),
+            ("equidistant conic", "ESRI:102031"),
+            ("text outside METHOD", misleading),
+        ):
+            with self.subTest(name=name), patch.object(self, "command", self.with_proj("9.7.1")):
+                if isinstance(crs, tuple):
+                    crs = self.equidistant_cylindrical_wkt(*crs)
+                self.run_cli("-srs", crs, "-g", 5, 30, "-r", 5, 10, "-e", 0, 60, 5, 0, output)
+                self.assertTrue(output.exists())
+                output.unlink()
+
+    def test_sphere_derived_from_ellipsoid(self):
+        # The sphere setting changes positions by kilometres, so the saved CRS
+        # must keep it. The R script loses it in GeoPackage, a documented limitation.
+        formats = ["sqlite"] if isinstance(self, RStandalone) else ["sqlite", "gpkg"]
+        if importlib.util.find_spec("pyarrow"):
+            formats.append("parquet")
+        options = ("-g", 30, 30, "-r", 10, 10, "-e", 0, 60, 60, 0)
+        a, f = 6378137, 1 / 298.257223563
+        b, e = a * (1 - f), math.sqrt(f * (2 - f))
+        authalic = math.sqrt((a * a + b * b * math.atanh(e) / e) / 2)
+        # GDAL keeps these strings as written, so the check must accept any order.
+        for crs, radius in (("+proj=eqc +ellps=WGS84 +R_A", authalic),
+                            ("+ellps=WGS84 +proj=eqc +R_V", (a * a * b) ** (1 / 3))):
+            for ext in formats:
+                with self.subTest(crs=crs, ext=ext):
+                    output = self.work / f"grid.{ext}"
+                    self.run_cli("-srs", crs, *options, "-y", output)
+                    saved, line = self.read_parallel(output, 60)
+                    self.assertAlmostEqual(line.GetY(0), radius * math.pi / 3, delta=0.01)
+                    base = saved.CloneGeogCS()
+                    for srs in (saved, base):
+                        srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+                    y = osr.CoordinateTransformation(base, saved).TransformPoint(0, 60)[1]
+                    self.assertAlmostEqual(y, line.GetY(0), delta=1e-3)
+            # Old PROJ versions stay blocked, because R could save a CRS that does not match.
+            output = self.work / "old.gpkg"
+            with patch.object(self, "command", self.with_proj("9.7.1")):
+                self.assertIn("require PROJ >= 9.8.0", self.run_cli("-srs", crs, *options, output, success=False))
+            self.assertFalse(output.exists())
+
     def test_legacy_iau_projected_wkt(self):
         for authority in ("IAU2000", "IAU_2000", "IAU_2009"):
             wkt = ('PROJCS["Moon EQC",GEOGCS["Moon",DATUM["Moon",SPHEROID["Moon",1737400,0]],'
@@ -1780,6 +2106,28 @@ class SharedCLI:
 
 
 class PythonCLI(SharedCLI):
+    conversion_failures = ("error", math.nan, math.inf, -math.inf)
+
+    def recognizes(self, definitions, failure=None):
+        """Whether each CRS is Equidistant Cylindrical, optionally with a failing test conversion."""
+        class Failing:
+            def __init__(self, *crs):
+                pass
+
+            def TransformPoint(self, *point):
+                if failure == "error":
+                    raise RuntimeError("conversion failure")
+                return failure, failure, failure
+
+        result = []
+        conversion = osr.CoordinateTransformation if failure is None else Failing
+        with osr.ExceptionMgr(), patch.object(osr, "CoordinateTransformation", conversion):
+            for definition in definitions:
+                srs = osr.SpatialReference()
+                srs.SetFromUserInput(definition)
+                result.append(_cli._is_equidistant_cylindrical(srs))
+        return result
+
     def with_proj(self, version):
         """Command that runs this CLI while osr reports another PROJ version."""
         major, minor, micro = version.split(".")
@@ -1826,15 +2174,52 @@ class PythonStandalone(PythonCLI, unittest.TestCase):
 class RStandalone(SharedCLI, unittest.TestCase):
     command = (R_COMMAND or []) + [str(ROOT / "standalone/mkgraticule_planet.R")]
 
-    def with_proj(self, version, reported=None):
-        """Command that runs the script while sf behaves like and reports another PROJ version."""
+    def with_proj(self, version, reported=None, probe=None):
+        """Command that runs the script while sf behaves like and reports another PROJ version.
+
+        probe replaces the result of the PROJ check with an R expression.
+        """
         expression = ('sf_extSoftVersion <- function() '
                       f'replace(sf::sf_extSoftVersion(), "PROJ", "{reported or version}"); ')
-        if tuple(map(int, version.split("."))) < (9, 8, 0):
+        if probe is None and tuple(map(int, version.split("."))) < (9, 8, 0):
+            probe = "cbind(0, 6378137 * pts[, 2] * pi / 180)"
+        if probe is not None:
             expression += ('sf_project <- function(from, to, pts, ...) '
-                           'if (identical(to, "+proj=eqc +ellps=WGS84")) cbind(0, 6378137 * pts[, 2] * pi / 180) '
+                           f'if (identical(to, "+proj=eqc +ellps=WGS84")) {probe} '
                            'else sf::sf_project(from, to, pts, ...); ')
         return R_COMMAND + ["-e", expression + 'source("standalone/mkgraticule_planet.R")']
+
+    conversion_failures = ('stop("conversion failure")', "NULL", "matrix(numeric(0), 0, 2)", "matrix(0, 2, 2)",
+                           "matrix(NA_real_, 5, 2)", "matrix(NaN, 5, 2)", "matrix(Inf, 5, 2)", "matrix(-Inf, 5, 2)")
+
+    def recognizes(self, definitions, failure=None):
+        """Whether each CRS is Equidistant Cylindrical, optionally with a failing test conversion."""
+        path = self.work / "definitions.txt"
+        path.write_text("\n".join(definitions) + "\n", encoding="utf-8")
+        # Load the functions without running main().
+        expression = ('eval(parse(text = head(readLines("standalone/mkgraticule_planet.R", encoding = "UTF-8"), -1))); '
+                      + (f"sf_project <- function(...) {failure}; " if failure else "")
+                      + f'for (x in readLines("{path.as_posix()}", encoding = "UTF-8")) '
+                      'cat("recognized:", is_equidistant_cylindrical(st_crs(x)), "\\n")')
+        with patch.object(self, "command", R_COMMAND + ["-e", expression]):
+            log = self.run_cli()
+        return [value == "TRUE" for value in re.findall(r"recognized: (TRUE|FALSE)", log)]
+
+    def test_old_proj_check_survives_failed_conversion(self):
+        # Only an unusual method name needs the test conversion.
+        wkt = self.equidistant_cylindrical_wkt('METHOD["Renamed",ID["EPSG",01028]]')
+        output = self.work / "grid.gpkg"
+        output.write_bytes(b"original")
+        command = self.with_proj("9.7.1")
+        command[-1] = ('sf_project <- function(from, to, pts, ...) if (nrow(pts) == 5) stop("conversion failure") '
+                       'else if (identical(to, "+proj=eqc +ellps=WGS84")) cbind(0, 6378137 * pts[, 2] * pi / 180) '
+                       'else sf::sf_project(from, to, pts, ...); source("standalone/mkgraticule_planet.R")')
+        with patch.object(self, "command", command):
+            for flags in ((), ("--dry-run",)):
+                log = self.run_cli("-srs", wkt, "-g", 30, 30, "-r", 10, 10, "-e", 0, 60, 60, 0,
+                                   *flags, output, success=False)
+                self.assertIn("require PROJ >= 9.8.0", log)
+        self.assertEqual(output.read_bytes(), b"original")
 
     def test_proj_check_uses_loaded_library(self):
         # sf reports the PROJ version it was built with, not the one in use.
@@ -1845,6 +2230,31 @@ class RStandalone(SharedCLI, unittest.TestCase):
         self.assertFalse(output.exists())
         with patch.object(self, "command", self.with_proj("9.8.0", reported="9.7.1")):
             self.run_cli(*options)
+
+    def test_proj_check_stops_on_unexpected_result(self):
+        # Only the ellipsoidal result shows that PROJ is safe to use. Any other
+        # value must stop, without blaming a PROJ version that was not identified.
+        output = self.work / "grid.gpkg"
+        output.write_bytes(b"original")
+        options = ("-srs", "EPSG:4087", "-g", 30, 30, "-r", 10, 10, "-e", 0, 60, 60, 0)
+        for probe, reason in (
+            ("cbind(0, NA_real_)", "returned: NA "), ("cbind(0, NaN)", "returned: NaN "),
+            ("cbind(0, Inf)", "returned: Inf "), ("cbind(0, -Inf)", "returned: -Inf "),
+            ("cbind(0, 0)", "returned: 0 "), ("NULL", "returned: no result "),
+            ("numeric(0)", "returned: NA "), ("matrix(numeric(0), 0, 2)", "returned: NA "),
+            ('stop("probe failure")', "returned: probe failure "),
+        ):
+            with self.subTest(probe=probe), patch.object(self, "command", self.with_proj("9.8.0", probe=probe)):
+                for flags in ((), ("--dry-run",)):
+                    log = self.run_cli(*options, *flags, output, success=False)
+                    self.assertIn("Cannot verify the PROJ formulas", log)
+                    self.assertIn(reason, log)
+                    self.assertNotIn("require PROJ >= 9.8.0", log)
+                    self.assertEqual(output.read_bytes(), b"original")
+        self.assertFalse(list(self.work.glob(".mkgraticule-*")))
+        with patch.object(self, "command", self.with_proj("9.8.0", probe="cbind(0, 6654072.819490511)")):
+            self.run_cli(*options, output)
+        self.assertAlmostEqual(self.read_parallel(output, 60)[1].GetY(0), 6654072.8195, places=3)
 
     def test_spatialite_prj_preserves_epsg(self):
         crs = osr.SpatialReference()

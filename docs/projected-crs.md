@@ -61,3 +61,26 @@ Example codes:
     such as `IAU_2015:49912` (Mars) or `EPSG:4087`, stop with an error if PROJ is
     older than 9.8.0. Grids made with those PROJ versions must be regenerated.
     See [PROJ version](installation.md#proj-version-for-equidistant-cylindrical-grids) for the affected CRSs and update commands.
+
+### Sphere options in R GeoPackages
+
+!!! warning "Known issue in the R script"
+    GeoPackages written by the R script lose PROJ options that derive a sphere
+    from an ellipsoid. The grid coordinates are correct, but the saved CRS does
+    not match them, so the grid is displaced from other data. **Updating PROJ
+    does not fix this.**
+
+The options are `+R_A`, `+R_V`, `+R_a`, `+R_g`, `+R_h`, `+R_C`, `+R_lat_a` and
+`+R_lat_g`, as in `+proj=moll +ellps=WGS84 +R_A`. The issue affects degree and
+metre grids from `-srs`, WKT files that contain such a PROJ string, and
+`--raster`. In tests with `+R_A` and `+R_V` on WGS84, the northing difference at
+50°N was about 6 to 26 km in the Equidistant Cylindrical, Mollweide, Mercator
+and Sinusoidal projections. Other options, projections and parameters can give
+different offsets. Earlier versions have the same issue, confirmed in v1.2.1,
+v2.3.1 and v2.4.0.
+
+- **Use another output** — R keeps the option in SpatiaLite (`.sqlite`) and GeoParquet (`.parquet`). Python keeps it in GeoPackage too.
+- **Existing files** — Regenerate GeoPackages that the R script made with these options, using one of the outputs above.
+
+CRSs given by an authority code, such as `IAU_2015:49910` or `EPSG:4087`, are
+not affected. Neither is a radius given directly, such as `+R=6371000`.

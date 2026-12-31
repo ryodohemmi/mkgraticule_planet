@@ -3324,14 +3324,59 @@ def _check_geographic_units(srs):
         )
 
 
+def _is_equidistant_cylindrical(srs):
+    """Tell whether PROJ uses this projection, except for the regular spherical method."""
+    wkt = export_wkt2_2019(srs)
+    unquoted = re.sub(r'(?:"[^"]*")+', lambda m: "x" * len(m[0]), wkt)
+    match = re.search(r'\bCONVERSION\[.*?\](?=,\s*CS\[|\],\s*DERIVINGCONVERSION\[)', unquoted, re.DOTALL)
+    if not match:
+        return False
+    conversion = wkt[match.start():match.end()]
+    # PROJ uses a PROJ string in the remark of this projected CRS instead of the method.
+    # Read up to its closing bracket, because other CRSs can have such a remark too.
+    end, depth = match.end(), 0
+    while depth >= 0:
+        depth += {"[": 1, "]": -1}.get(unquoted[end], 0)
+        end += 1
+    projection = re.search(r'\bREMARK\["PROJ CRS string:(?:[^"]*?\s)?\+?proj\s*=\s*([^"\s]+)', wkt[match.end():end])
+    if projection:
+        return projection[1] == "eqc"
+    # The regular forms of the method and of its spherical variant (1029, formerly 9823)
+    for name, codes, answer in (("", "1028", True), (r" \(Spherical\)", "1029|9823", False)):
+        if re.search(rf'METHOD\["Equidistant[ _]Cylindrical{name}"(?:,\s*ID\["EPSG",\s*(?:{codes})\])?\]', conversion):
+            return answer
+    # PROJ accepts many other names and identifiers, so compare coordinates.
+    # An unknown datum keeps GDAL from looking for grid files online.
+    datum = 'DATUM["x",ELLIPSOID["x",6378137,298.257223563]]'
+    geographic, projected = osr.SpatialReference(), osr.SpatialReference()
+    geographic.ImportFromWkt(
+        f'GEOGCRS["x",{datum},CS[ellipsoidal,2],AXIS["longitude",east],AXIS["latitude",north],'
+        'ANGLEUNIT["degree",0.0174532925199433]]')
+    projected.ImportFromWkt(
+        f'PROJCRS["x",BASEGEOGCRS["x",{datum}],{conversion},CS[Cartesian,2],AXIS["x",east],AXIS["y",north],'
+        'LENGTHUNIT["metre",1]]')
+    for crs in (geographic, projected):
+        crs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    try:
+        transform = osr.CoordinateTransformation(geographic, projected)
+        points = [transform.TransformPoint(*point)[:2] for point in ((10, 0), (10, 30), (10, 60), (20, 0), (20, 60))]
+    except RuntimeError:
+        points = [(math.nan, math.nan)]
+    if not np.isfinite(points).all():
+        # Many projections cannot convert all these points. Only EPSG 1028 is certain without them.
+        return bool(re.search(r'METHOD\[.*?\bID\["EPSG",\s*0*1028\b', conversion, re.DOTALL))
+    (x0, y0), (_, y30), (x60, y60), (east0, _), (east60, _) = points
+    # Meridians 10 and 20 degrees east are equally far apart at any latitude. Parallels are evenly
+    # spaced with the spherical formulas and follow the meridian arc with the ellipsoidal ones.
+    return abs((east60 - x60) - (east0 - x0)) < 1e-3 and (
+        abs(y60 - 2 * y30 + y0) < 1e-3
+        or abs(y30 - y0 - 3320113.3979) < 1e-3 and abs(y60 - y0 - 6654072.8195) < 1e-3)
+
+
 def _check_equidistant_cylindrical(srs):
     """Reject degree grids that PROJ < 9.8.0 would silently place with spherical formulas."""
     version = (osr.GetPROJVersionMajor(), osr.GetPROJVersionMinor(), osr.GetPROJVersionMicro())
-    if version >= (9, 8, 0) or not srs.GetInvFlattening():
-        return
-    # WKT without identifiers is recognized by the method name, as PROJ does.
-    if re.search(r'METHOD\["(?:[^"]*",\s*ID\["EPSG",\s*1028\]|Equidistant[ _]?Cylindrical")',
-                 export_wkt2_2019(srs), re.IGNORECASE):
+    if version < (9, 8, 0) and srs.GetInvFlattening() and _is_equidistant_cylindrical(srs):
         raise RuntimeError(
             "Degree grids in an ellipsoidal Equidistant Cylindrical CRS require PROJ >= 9.8.0 "
             f"(found {'.'.join(map(str, version))}). Earlier versions use spherical formulas. "
