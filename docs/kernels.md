@@ -61,6 +61,8 @@ kernel defines a geographic CRS. For a projection, supply a single PROJ
 conversion with metre units and parameters for origin, parallels, offsets
 or scale. The application supplies the axes and local datum. `--srs` and
 separate datum or ellipsoid tokens conflict with this mode.
+On a non-spherical ellipsoid, `+proj=eqc` requires
+[PROJ 9.8.0 or newer](installation.md#proj-version-for-equidistant-cylindrical-grids).
 
 ## 3D reference surfaces
 

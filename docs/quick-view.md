@@ -43,5 +43,5 @@ If the plotting dependency or an interactive display is unavailable, the command
 ## R
 
 - For 2D output, uses base graphics and opens a window on Windows (`windows()`), macOS (`quartz()`) and X11 (`x11()`).
-- For PLY, install the optional [`rgl`](https://dmurdoch.github.io/rgl/) package with `install.packages("rgl")`. The 3D window requires an [interactive OpenGL device](https://dmurdoch.github.io/rgl/reference/rgl.init.html).
+- For PLY, uses the [`rgl`](https://dmurdoch.github.io/rgl/) package, which the [fresh R environment command](installation.md#option-2-use-standalone-scripts-directly) includes. In an existing environment, run `conda install -c conda-forge r-rgl` or `install.packages("rgl")`. The 3D window requires an [interactive OpenGL device](https://dmurdoch.github.io/rgl/reference/rgl.init.html).
 - If the window cannot be opened, a warning is printed and the output file is kept.
