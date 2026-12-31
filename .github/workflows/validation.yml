@@ -1,6 +1,9 @@
 name: Scientific and distribution validation
 on:
   pull_request:
+    paths-ignore:
+      - 'CHANGELOG.md'
+      - 'CITATION.cff'
   push:
     branches: [main]
     paths-ignore:
