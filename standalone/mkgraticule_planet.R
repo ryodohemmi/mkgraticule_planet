@@ -600,7 +600,10 @@ write_geoparquet <- function(path, lines, points, layer, point_layer, crs, metad
     md$mkgraticule_metadata <- as.character(jsonlite::toJSON(as.list(metadata), auto_unbox = TRUE))
   }
   arrow::write_parquet(tab$ReplaceSchemaMetadata(md), path, compression = "zstd")
-  if (arrow::ParquetFileReader$create(path)$num_rows != nrow(fields)) {
+  # Release the verification handle before Windows renames the staged file.
+  input <- arrow::ReadableFile$create(path)
+  on.exit(input$close(), add = TRUE)
+  if (arrow::ParquetFileReader$create(input)$num_rows != nrow(fields)) {
     stop("Unexpected GeoParquet feature count.")
   }
 }
