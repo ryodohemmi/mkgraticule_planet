@@ -55,3 +55,9 @@ Example codes:
 - `IAU_2015:30100` — Moon
 - `IAU_2015:49900` — Mars
 - `IAU_2015:40100` — Phobos
+
+!!! warning "PROJ 9.8.0 or newer for Equidistant Cylindrical"
+    Degree grids in an Equidistant Cylindrical CRS on a non-spherical ellipsoid,
+    such as `IAU_2015:49912` (Mars) or `EPSG:4087`, stop with an error if PROJ is
+    older than 9.8.0. Grids made with those PROJ versions must be regenerated.
+    See [PROJ version](installation.md#proj-version-for-equidistant-cylindrical-grids) for the affected CRSs and update commands.

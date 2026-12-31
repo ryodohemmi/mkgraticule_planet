@@ -4,6 +4,7 @@ channels:
 dependencies:
   - python >=3.11
   - gdal
+  - proj >=9.8.0
   - numpy
   - trimesh
   - rtree

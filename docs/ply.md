@@ -7,12 +7,16 @@ options and defaults. R uses the native Rvcg/VCGLIB ray intersector; it does not
 call Python. Rvcg is only required when generating PLY, not for 2D output or a
 PLY dry run. Input mesh formats are those supported by `Rvcg::vcgImport()`.
 
+The [fresh R environment command](installation.md#option-2-use-standalone-scripts-directly)
+includes Rvcg. To add it to an existing environment:
+
 ```sh
 conda install -c conda-forge r-rvcg
 Rscript standalone/mkgraticule_planet.R -mesh shape.obj -g 10 10 -r 1 1 output.ply
 ```
 
-Alternatively install Rvcg from R with `install.packages("Rvcg")`.
+Alternatively install Rvcg from R with `install.packages("Rvcg")`. Use this on
+Apple Silicon, where conda-forge has no `r-rvcg` package.
 
 The existing grid options are reused:
 

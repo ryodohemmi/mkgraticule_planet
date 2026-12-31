@@ -6,7 +6,7 @@ suppressPackageStartupMessages({
   library(RSQLite)
 })
 
-VERSION <- "2.4.0"
+VERSION <- "2.4.1"
 args <- commandArgs(trailingOnly = TRUE)
 
 usage <- function(status = 0) {
@@ -1222,6 +1222,24 @@ check_meters_units <- function(crs_obj, projected) {
   invisible(NULL)
 }
 
+# Reject degree grids that PROJ < 9.8.0 would silently place with spherical formulas.
+check_equidistant_cylindrical <- function(crs) {
+  # WKT without identifiers is recognized by the method name, as PROJ does.
+  method <- '(?i)METHOD\\["(?:[^"]*",\\s*ID\\["EPSG",\\s*1028\\]|Equidistant[ _]?Cylindrical")'
+  if (crs$InvFlattening == 0 || !grepl(method, crs$wkt, perl = TRUE)) return(invisible(NULL))
+  # sf_extSoftVersion() reports the PROJ version sf was built with, which can
+  # differ from the loaded library. Test the formula that is really in use.
+  y <- sf_project("+proj=longlat +ellps=WGS84", "+proj=eqc +ellps=WGS84", cbind(0, 60))[2]
+  if (abs(y - 6378137 * pi / 3) < 1) {
+    stop(sprintf(paste0(
+      "Degree grids in an ellipsoidal Equidistant Cylindrical CRS require PROJ >= 9.8.0 ",
+      "(found an earlier version; sf reports %s). Earlier versions use spherical formulas. ",
+      'For Conda, run: conda install -c conda-forge r-sf "proj>=9.8.0"'
+    ), sf_extSoftVersion()[["PROJ"]]))
+  }
+  invisible(NULL)
+}
+
 # Integer multiples of step inside [vmin, vmax] (grid anchored at 0).
 meter_ticks <- function(vmin, vmax, step, eps = 1e-9) {
   k0 <- ceiling(vmin / step - eps)
@@ -2194,6 +2212,7 @@ if (isTRUE(crs_proj$IsGeographic)) {
                  crs_proj$units_gdal))
   }
 }
+if (projected && !is_meters) check_equidistant_cylindrical(crs_proj)
 if (projected && !is_meters && !identical(crs_geo$units_gdal, "degree")) {
   # Grid samples use degrees. Change only the geographic axes, not the prime meridian.
   axes <- gsub('(ORDER\\[[12]\\],\\s*)ANGLEUNIT\\["[^"]+",\\s*[-+0-9.eE]+(?:,\\s*ID\\[[^]]+\\])?\\]',

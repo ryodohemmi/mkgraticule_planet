@@ -15,6 +15,7 @@ identical binary output or identical geometries near projection-domain limits.
 | 2D target CRS | `-srs`, `--raster` or kernel | `-srs` or `--raster` |
 | [Raster bounds](usage.md#raster-grids) | Round outward to the grid | Round outward to the grid |
 | Degree-based graticules and projected metre grids | Yes | Yes |
+| Degree grids in ellipsoidal [Equidistant Cylindrical](installation.md#proj-version-for-equidistant-cylindrical-grids) CRSs | PROJ ≥ 9.8.0 | PROJ ≥ 9.8.0 |
 | Latitude/longitude labels, major/minor classification | Yes | Yes |
 | Full-360° endpoint de-duplication (`-nde`) | Yes | Yes |
 | Projection latitude parameter overrides | Yes | Yes |

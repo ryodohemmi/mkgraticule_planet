@@ -1,4 +1,4 @@
-{% set version = "2.4.0" %}
+{% set version = "2.4.1" %}
 
 package:
   name: mkgraticule-planet
@@ -8,7 +8,7 @@ source:
   path: ..
 
 build:
-  number: 1
+  number: 0
   skip: true  # [py<311]
   script:
     - {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
@@ -36,6 +36,7 @@ requirements:
     - numpy
     - pyarrow >=21
     - gdal
+    - proj >=9.8.0
     - trimesh
     - rtree
     - matplotlib-base
@@ -48,6 +49,7 @@ test:
   commands:
     - mkgraticule -kgen --body PHOBOS --kernel-info
     - mkgraticule moon.parquet -srs IAU_2015:30135 -g 30 10 -r 5 5 -e -180 -60 180 -90
+    - mkgraticule mars.gpkg -srs IAU_2015:49912 -g 30 30 -r 5 5
     - mkgraticule phobos.ply -kgen --body PHOBOS -g 30 30 -r 5 5
     - '"$PREFIX/libexec/mkgraticule-planet/bin/mkgraticule-ray" --version'  # [unix]
     - '"%PREFIX%\libexec\mkgraticule-planet\bin\mkgraticule-ray.exe" --version || exit /b 1'  # [win]

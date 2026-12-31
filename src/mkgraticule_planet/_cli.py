@@ -2184,6 +2184,21 @@ def _check_geographic_units(srs):
         )
 
 
+def _check_equidistant_cylindrical(srs):
+    """Reject degree grids that PROJ < 9.8.0 would silently place with spherical formulas."""
+    version = (osr.GetPROJVersionMajor(), osr.GetPROJVersionMinor(), osr.GetPROJVersionMicro())
+    if version >= (9, 8, 0) or not srs.GetInvFlattening():
+        return
+    # WKT without identifiers is recognized by the method name, as PROJ does.
+    if re.search(r'METHOD\["(?:[^"]*",\s*ID\["EPSG",\s*1028\]|Equidistant[ _]?Cylindrical")',
+                 export_wkt2_2019(srs), re.IGNORECASE):
+        raise RuntimeError(
+            "Degree grids in an ellipsoidal Equidistant Cylindrical CRS require PROJ >= 9.8.0 "
+            f"(found {'.'.join(map(str, version))}). Earlier versions use spherical formulas. "
+            'For Conda, run: conda install -c conda-forge gdal "proj>=9.8.0"'
+        )
+
+
 def _prepare_raster(args, outfile):
     if Path(args.raster).resolve() == Path(outfile).resolve():
         raise ValueError("Choose an output path different from the input raster.")
@@ -2199,6 +2214,8 @@ def _prepare_raster(args, outfile):
         source = json.loads(srs.ExportToPROJJSON())["source_crs"]
         srs.SetFromUserInput(json.dumps(source))
     _check_geographic_units(srs)
+    if args.units == "degrees":
+        _check_equidistant_cylindrical(srs)
     gt = ds.GetGeoTransform(can_return_null=True)
     if gt is None or not np.isfinite(gt).all() or gt[1] * gt[5] == gt[2] * gt[4]:
         raise ValueError("Raster requires an invertible affine geotransform.")
@@ -2659,13 +2676,16 @@ def _generation_metadata(args, crs_wkt=None):
 
 
 def _load_pyarrow():
+    message = ("GeoParquet 2.0 output requires pyarrow >= 21.\n"
+               "For the Conda package, run: conda update -c conda-forge mkgraticule-planet gdal\n"
+               'Otherwise, run: python -m pip install "pyarrow>=21"')
     try:
         import pyarrow as pa
         import pyarrow.parquet as pq
     except ImportError:
-        raise RuntimeError("GeoParquet 2.0 output requires pyarrow >= 21.") from None
+        raise RuntimeError(message) from None
     if int(pa.__version__.split(".")[0]) < 21:
-        raise RuntimeError("GeoParquet 2.0 output requires pyarrow >= 21.")
+        raise RuntimeError(message)
 
     return pa, pq
 
@@ -2859,6 +2879,8 @@ def _generate(args):
         args.target_srs.SetFromUserInput(args.srs)
         if args.raster is None:
             _check_geographic_units(args.target_srs)
+            if args.units == "degrees":
+                _check_equidistant_cylindrical(args.target_srs)
     if args.units == "meters":
         if fmt_key == "ply":
             raise RuntimeError("-u meters is not supported with PLY output.")
