@@ -1255,8 +1255,9 @@ is_equidistant_cylindrical <- function(crs) {
   projected <- paste0('PROJCRS["x",BASEGEOGCRS["x",', datum, '],', conversion,
                       ',CS[Cartesian,2],AXIS["x",east],AXIS["y",north],LENGTHUNIT["metre",1]]')
   if (is.na(st_crs(projected))) stop("Cannot read the projection of the output CRS.")
-  xy <- tryCatch(suppressWarnings(sf_project(geographic, projected, cbind(c(10, 10, 10, 20, 20), c(0, 30, 60, 0, 60)))),
-                 error = function(e) NULL)
+  # Without keep, a point outside the projection can end the R process on Windows.
+  xy <- tryCatch(sf_project(geographic, projected, cbind(c(10, 10, 10, 20, 20), c(0, 30, 60, 0, 60)),
+                            keep = TRUE, warn = FALSE), error = function(e) NULL)
   if (!identical(dim(xy), c(5L, 2L)) || !all(is.finite(xy))) {
     # Many projections cannot convert all these points. Only EPSG 1028 is certain without them.
     return(grepl('(?s)METHOD\\[.*?\\bID\\["EPSG",\\s*0*1028\\b', conversion, perl = TRUE))
