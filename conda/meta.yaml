@@ -8,7 +8,7 @@ source:
   path: ..
 
 build:
-  number: 0
+  number: 1
   skip: true  # [py<311]
   script:
     - {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
@@ -34,6 +34,7 @@ requirements:
   run:
     - python
     - numpy
+    - pyarrow >=21
     - gdal
     - trimesh
     - rtree
@@ -46,6 +47,7 @@ test:
     - matplotlib.backends.backend_macosx  # [osx]
   commands:
     - mkgraticule -kgen --body PHOBOS --kernel-info
+    - mkgraticule moon.parquet -srs IAU_2015:30135 -g 30 10 -r 5 5 -e -180 -60 180 -90
     - mkgraticule phobos.ply -kgen --body PHOBOS -g 30 30 -r 5 5
     - '"$PREFIX/libexec/mkgraticule-planet/bin/mkgraticule-ray" --version'  # [unix]
     - '"%PREFIX%\libexec\mkgraticule-planet\bin\mkgraticule-ray.exe" --version || exit /b 1'  # [win]

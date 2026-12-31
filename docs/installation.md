@@ -8,6 +8,9 @@
 conda install -c conda-forge mkgraticule-planet
 ```
 
+When conda selects v2.4.0 build 1 or later, it also installs PyArrow 21 or
+later for [GeoParquet output](#geoparquet-output).
+
 Or install directly into a new dedicated environment:
 
 ```sh
@@ -103,11 +106,15 @@ For a compact summary of conda download size and post-install environment size f
 
 ## GeoParquet output
 
-For [single-file GeoParquet](usage.md#single-file-geoparquet), add the dependencies
-for your implementation to the environment you already use. Other formats do
-not require Arrow.
+The conda-forge package supports [single-file GeoParquet](usage.md#single-file-geoparquet)
+out of the box from v2.4.0 build 1.
 
-- **Python package or standalone script** — `conda install -c conda-forge "pyarrow>=21"` or `python -m pip install "pyarrow>=21"`. When installing from source, `python -m pip install ".[geoparquet]"` includes PyArrow.
+In an existing environment, conda may keep build 0 without PyArrow when
+older packages such as GDAL are installed. Check with `conda list pyarrow`.
+If PyArrow is missing, create a new environment as shown above, or update
+both packages with `conda update -c conda-forge mkgraticule-planet gdal`.
+
+- **Standalone Python or pip installation** — Install PyArrow with `conda install -c conda-forge "pyarrow>=21"` or `python -m pip install "pyarrow>=21"`. When installing from source, `python -m pip install ".[geoparquet]"` includes PyArrow.
 - **R** — `conda install -c conda-forge "r-arrow>=21" r-jsonlite` or `install.packages(c("arrow", "jsonlite"))` in R. Use Arrow 21 or newer with Parquet and Zstandard support.
 
 ## R PLY output
