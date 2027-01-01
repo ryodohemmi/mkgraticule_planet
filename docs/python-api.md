@@ -26,6 +26,11 @@ mkgraticule(outfile, *, srs=None, raster=None, raster_tolerance=0.001,
             metadata=False, dry_run=False, yes=False, qview=False, verbose=False)
 ~~~
 
+For ellipsoidal projections, PROJ interprets `lat_orig`, `lat_sp` and `lat_sp2`
+as geodetic (planetographic) latitudes in degrees. On a planetocentric grid,
+the degree `extent` and grid labels still use planetocentric latitudes.
+See the [Mars example](projected-crs.md#planetocentric-latitudes).
+
 For a [raster grid](usage.md#raster-grids), use
 `mkgraticule("moon.gpkg", raster=Path("moon.tif"), grid=(1, 1))`.
 The raster supplies the CRS and outer pixel bounds. Omit `srs` and `extent`.
@@ -54,8 +59,8 @@ SQLite, GeoParquet and PLY store record values as text. The result exposes struc
 kernel provenance and mesh counts.
 
 Invalid settings raise `ValueError`. File access may raise `OSError`, and
-generation failures may raise `RuntimeError`. Use `yes=True` to approve
-large outputs. `verbose=True` enables console output. `qview=True` opens
+generation failures, including a CRS or latitude that PROJ cannot use, may raise
+`RuntimeError`. Use `yes=True` to approve large outputs. `verbose=True` enables console output. `qview=True` opens
 [Quick View](quick-view.md) after a successful write, with a 3D centerline preview for PLY.
 
 `get_body_radii(body, *, kernel=None, kernel_generic=False)` returns the

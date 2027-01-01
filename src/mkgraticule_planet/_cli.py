@@ -379,6 +379,7 @@ def get_args(argv=None):
         default=None,
         help="Set target spatial reference (IAU/EPSG code, PROJ/WKT string, or .wkt/.prj file).\
             \nRequired for 2D output unless using --raster or kernel radii.\
+            \nA warning appears if QGIS can ignore a part of the CRS, such as +R_A, +over or +pm in a PROJ string.\
             \nSee https://spatialreference.org/",
     )
     parser.add_argument(
@@ -400,6 +401,7 @@ def get_args(argv=None):
         default=[-180, 90, 180, -90],
         action=_StoreGiven,
         help="Set a spatial extent of the output file in degrees.\
+            \nUse planetocentric latitudes for a planetocentric grid and geodetic latitudes for a planetographic grid.\
             \nWith -u meters, specify projected metres or use --raster.",
     )
     parser.add_argument(
@@ -460,7 +462,11 @@ def get_args(argv=None):
         "--lat-orig",
         type=float,
         default=None,
-        help="Overwrite latitude of origin / false origin / natural origin in the target projected CRS (degrees).",
+        help="Overwrite latitude of origin / false origin / natural origin in the target projected CRS (degrees).\
+            \nOn ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\
+            \nUse with a CRS code or WKT. Not allowed with a PROJ string or a file that contains one: set +lat_0 there instead.\
+            \nThe output CRS becomes a custom CRS without the original code.\
+            \nIf the CRS cannot use the value, the error shows the allowed values.",
     )
     parser.add_argument(
         "-ls",
@@ -468,14 +474,18 @@ def get_args(argv=None):
         type=float,
         default=None,
         help="Overwrite standard parallel in the target projected CRS.\
-            \nFor 2SP projections, this overwrites the 1st standard parallel (degrees).",
+            \nFor 2SP projections, this overwrites the 1st standard parallel (degrees).\
+            \nOn ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\
+            \nNot allowed with a PROJ string: set +lat_ts or +lat_1 in the string instead.",
     )
     parser.add_argument(
         "-ls2",
         "--lat-sp2",
         type=float,
         default=None,
-        help="Overwrite the 2nd standard parallel in the target projected CRS (degrees).",
+        help="Overwrite the 2nd standard parallel in the target projected CRS (degrees).\
+            \nOn ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\
+            \nNot allowed with a PROJ string: set +lat_2 in the string instead.",
     )
 
     parser.set_defaults(
@@ -511,6 +521,16 @@ def get_args(argv=None):
     except ValueError as exc:
         parser.error(str(exc))
     return args
+
+
+def _read_proj_string(text):
+    """Return the PROJ string that -srs gives, directly or in a file, or None."""
+    if os.path.isfile(text):
+        with open(text, encoding="utf-8-sig", errors="replace") as file:
+            text = file.read()
+    if re.match(r"\s*(?:\w+\s*[\[(]|\{)", text):  # WKT or PROJJSON
+        return None
+    return text if re.search(r"(?:^|\s)\+?(?:proj|init)\s*=", text) else None
 
 
 def _validate(args):
@@ -555,6 +575,11 @@ def _validate(args):
         raise ValueError("-s/-srs/--srs is required for 2D output unless using --raster or kernel radii. "
                      "specify a CRS code, PROJ/WKT string, or .wkt/.prj file "
                      "(e.g. -srs IAU_2015:30100 for Moon).")
+    if (fmt_key != "ply" and any(v is not None for v in (args.lat_orig, args.lat_sp, args.lat_sp2))
+            and _read_proj_string(args.srs or "") is not None):
+        raise ValueError("--lat-orig/--lat-sp/--lat-sp2 cannot be combined with a PROJ string in -srs. "
+                         "Set the latitude in the string instead (e.g. +lat_0, +lat_ts, +lat_1 or +lat_2), "
+                         "or use the code itself instead of +init (e.g. -srs EPSG:4087).")
 
     if args.ray_engine and fmt_key != "ply":
         raise ValueError("--ray-engine applies only to mesh PLY output")
@@ -752,19 +777,29 @@ def _resolve_output_format(outfile, fmt_flag):
     return ("gpkg", "GPKG", ".gpkg", ["ADD_GPKG_OGR_CONTENTS=NO"], True)
 
 
-def _needs_wkt2_for_spherical_method(srs):
-    # Use WKT2 because WKT1 can lose the distinction between spherical and ellipsoidal methods.
-    methods = ("Orthographic (Spherical)", "Lambert Azimuthal Equal Area (Spherical)", "PROJ mill")
-    wkt = export_wkt2_2019(srs)
-    return any(f'METHOD["{method}"' in wkt for method in methods)
+def _is_geographic(srs):
+    # GDAL does not count a CRS with planetocentric latitudes as geographic.
+    return bool(srs.IsGeographic()) or _has_planetocentric_latitudes(srs)
+
+
+def _has_planetocentric_latitudes(srs):
+    return re.match(r'GEODCRS\[.*\bCS\[spherical,', export_wkt2_2019(srs), re.DOTALL) is not None
+
+
+def _needs_wkt2(srs):
+    # WKT1 loses planetocentric latitudes and can lose the distinction between spherical and ellipsoidal methods.
+    if _has_planetocentric_latitudes(srs):
+        return True
+    if _own_proj_string(srs) is not None:
+        return False  # GDAL keeps this string in an extension of WKT1.
+    params = _projection_parameters(srs)
+    return (params.get("proj") == "mill" or params.get("proj") == "ortho" and params.get("f") == "0"
+            or params.get("proj") == "laea" and "R_A" in params)
 
 
 def _update_output_crs(outfile, srs, is_gpkg, applied_overrides):
     if is_gpkg:
-        if applied_overrides and not _needs_wkt2_for_spherical_method(srs):
-            _emit("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.")
-        else:
-            update_gpkg_spatial_ref_sys_with_wkt2_2019(outfile, srs)
+        update_gpkg_spatial_ref_sys_with_wkt2_2019(outfile, srs, bool(applied_overrides) or _needs_wkt2(srs))
         return
 
     # QGIS reads WKT via OGR and the authority via its SpatiaLite provider.
@@ -813,7 +848,7 @@ def _update_output_crs(outfile, srs, is_gpkg, applied_overrides):
         )
 
 
-def update_gpkg_spatial_ref_sys_with_wkt2_2019(gpkg_path: str, srs: osr.SpatialReference) -> None:
+def update_gpkg_spatial_ref_sys_with_wkt2_2019(gpkg_path: str, srs: osr.SpatialReference, local_id=False) -> None:
     """
     Implements the equivalent of:
       gdalsrsinfo -o wkt2_2019 <CRS> > tmp.prj
@@ -827,8 +862,8 @@ def update_gpkg_spatial_ref_sys_with_wkt2_2019(gpkg_path: str, srs: osr.SpatialR
     But uses Python sqlite3 with no temp file and no sqlite3 CLI.
     """
     code = srs.GetAuthorityCode(None)
-    if _needs_wkt2_for_spherical_method(srs):
-        # Modified projections and codes such as IGNF:MILLER need the local GeoPackage ID.
+    if local_id:
+        # Custom projections and codes such as IGNF:MILLER need the local GeoPackage ID.
         with closing(sqlite3.connect(gpkg_path)) as con:
             code = con.execute("SELECT srs_id FROM gpkg_geometry_columns LIMIT 1").fetchone()[0]
     if code is None:
@@ -988,6 +1023,136 @@ _WKT_ANGLE = re.compile(
 )
 
 
+# Quoted text in WKT. A doubled quote stands for one.
+_WKT_TEXT = r'"(?:[^"]|"")*"'
+
+_LATITUDE_PARAMETERS = {
+    "lat_orig": ("Latitude of false origin", "Latitude of natural origin", "Latitude of origin",
+                 "Latitude of true origin", "Latitude of center", "Latitude of projection centre",
+                 "Latitude of projection center"),
+    "lat_sp": ("Latitude of 1st standard parallel", "Latitude of standard parallel", "Standard parallel 1"),
+    "lat_sp2": ("Latitude of 2nd standard parallel", "Standard parallel 2"),
+}
+
+
+def _mask_wkt_text(wkt):
+    """Replace quoted text by as many letters, so that brackets in names do not count."""
+    return re.sub(r'(?:"[^"]*")+', lambda m: "x" * len(m[0]), wkt)
+
+
+def _projected_crs_node(wkt):
+    """Return where the projected CRS and its conversion are in a WKT2 string, or None."""
+    unquoted = _mask_wkt_text(wkt)
+    match = re.search(r'\bCONVERSION\[.*?\](?=,\s*CS\[|\],\s*DERIVINGCONVERSION\[)', unquoted, re.DOTALL)
+    if not match:
+        return None
+    # Read up to its closing bracket, because other CRSs can have a remark too.
+    end, depth = match.end(), 0
+    while depth >= 0:
+        depth += {"[": 1, "]": -1}.get(unquoted[end], 0)
+        end += 1
+    return slice(unquoted.rindex("PROJCRS[", 0, match.start()), end), slice(*match.span())
+
+
+def _own_proj_string(srs):
+    """Return the PROJ string in the remark of the projected CRS itself. PROJ uses it instead of the method."""
+    wkt = export_wkt2_2019(srs)
+    nodes = _projected_crs_node(wkt)
+    remark = nodes and re.search(r'\bREMARK\["PROJ CRS string:\s*([^"]*)', wkt[nodes[1].stop:nodes[0].stop])
+    return remark[1] if remark else None
+
+
+_PROJ_ANGLES = ("lat_0", "lat_1", "lat_2", "lat_ts", "lon_0", "lonc", "alpha", "gamma")
+
+
+def _proj_angle(key, text):
+    """Return an angle of a PROJ string in degrees. PROJ also accepts forms such as 30N, 30d30 and 0.5r."""
+    if re.fullmatch(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", text):
+        return float(text)
+    srs = osr.SpatialReference()
+    try:
+        with gdal.quiet_errors():
+            srs.SetFromUserInput(f"+proj=tmerc +lon_0={text} +ellps=WGS84 +type=crs")
+            return float(re.search(r"\+lon_0=(\S+)", srs.ExportToProj4())[1])
+    except RuntimeError:
+        raise RuntimeError(f"PROJ cannot read the angle +{key}={text} in this CRS.") from None
+
+
+def _check_proj_string(srs, text=""):
+    """Reject a PROJ string that PROJ silently reads as another projection. text is the value of -srs."""
+    wkt = export_wkt2_2019(srs)
+    nodes = _projected_crs_node(wkt)
+    if nodes is None:
+        return
+    own, given_string = _own_proj_string(srs), _read_proj_string(text)
+    # PROJ drops +geoc from some of these strings and cannot convert the others.
+    planetocentric = ("BASEGEODCRS[" in wkt[nodes[0]]
+                      or re.search(r"(?:^|\s)\+?geoc(?:\s|$)", f"{own} {given_string}") is not None)
+    if planetocentric and (own is not None or "BOUNDCRS[" in wkt[:nodes[0].start]):
+        raise RuntimeError("PROJ cannot combine planetocentric latitudes (+geoc) with a datum shift or with options that "
+                           "WKT cannot express, such as +R_A, +over or +lon_wrap. Remove +geoc or the other options.")
+    string = given_string or own
+    if string is None:
+        return
+    given = {}
+    for token in re.sub(r"\s*=\s*", "=", string).split():
+        key, _, value = token.lstrip("+").partition("=")
+        if key in _PROJ_ANGLES:
+            given.setdefault(key, (value, _proj_angle(key, value)))
+    params = _projection_parameters(srs)
+    used = {key: float(params[key]) for key in _PROJ_ANGLES if key in params}
+    proj = params.get("proj")
+    problem = None
+    for key, (value, angle) in given.items():
+        if key.startswith("lat_") and key in used and abs(used[key] - angle) > 1e-9:
+            problem = f"+{key}={value} becomes +{key}={used[key]:.12g}"
+            break
+    for method, key, added in (("lcc", "lat_1", "lat_2"), ("omerc", "gamma", "alpha")):
+        if proj == method and key in given and added not in given and added in used:
+            problem = f"PROJ adds +{added}={used[added]:.12g}"
+    if proj == "stere" and "lat_ts" in given and abs(used.get("lat_0", 0)) != 90 and given["lat_ts"][1] != used.get("lat_0", 0):
+        problem = f"PROJ ignores +lat_ts={given['lat_ts'][0]}, because +lat_0 is not a pole"
+    if problem:
+        raise RuntimeError(f"PROJ would use another projection than this PROJ string (+proj={proj}): {problem}. "
+                           "Correct the string, for example with consistent signs or the missing parameter.")
+
+
+def _projection_parameters(srs):
+    """Return the projection that PROJ really uses, as the parameters of a PROJ string.
+
+    PROJ accepts many method names and identifiers and rounds angles, so its own result is the reference.
+    Angles are in decimal degrees.
+    """
+    wkt = export_wkt2_2019(srs)
+    nodes = _projected_crs_node(wkt)
+    if nodes is None:
+        return {}
+    # The datum does not matter here. An unknown one keeps GDAL from looking for grid files online.
+    embedded = _own_proj_string(srs)
+    if embedded is None:
+        definition = ('PROJCRS["x",BASEGEOGCRS["x",DATUM["x",ELLIPSOID["x",6378137,298.257223563]]],'
+                      f'{wkt[nodes[1]]},CS[Cartesian,2],AXIS["x",east],AXIS["y",north],LENGTHUNIT["metre",1]]')
+    else:
+        other = (r"datum|ellps|[abfR]|rf|es|towgs84|nadgrids|geoidgrids|geoid_crs|pm|over|lon_wrap|title|R_\w+|"
+                 r"units|vunits|to_meter|vto_meter|type|no_defs|wktext")
+        tokens = [token.lstrip("+") for token in re.sub(r"\s*=\s*", "=", embedded).split()]
+        definition = " ".join("+" + token for token in tokens if not re.fullmatch(rf"(?:{other})(?:=.*)?", token))
+        definition += " +ellps=WGS84 +type=crs"
+    crs = osr.SpatialReference()
+    try:
+        with gdal.quiet_errors():
+            crs.SetFromUserInput(definition)
+            text = crs.ExportToProj4()
+    except RuntimeError:
+        return {}
+    params = {}
+    for token in text.split():
+        key, _, value = token.lstrip("+").partition("=")
+        if key not in params:
+            params[key] = f"{_proj_angle(key, value):.15g}" if key in _PROJ_ANGLES else value
+    return params
+
+
 def _degrees_per_unit(radians: float) -> float:
     scale = math.degrees(radians)
     if not math.isfinite(scale) or scale <= 0:
@@ -1009,8 +1174,276 @@ def _replace_wkt_parameter_value(wkt: str, param_names, new_value: float):
     return wkt, None
 
 
-def _strip_root_authority_from_wkt(wkt: str) -> str:
-    return re.sub(r',ID\[[^\]]+\](?=\s*\]\s*$)', '', wkt, count=1)
+def _remove_own_ids(wkt: str) -> str:
+    """Remove the identifiers of the outermost CRS, not those of its parts."""
+    unquoted = _mask_wkt_text(wkt)
+    for match in reversed(list(re.finditer(r",\s*ID\[(?:[^\[\]]|\[[^\[\]]*\])*\]", unquoted))):
+        before = unquoted[:match.start()]
+        if before.count("[") - before.count("]") == 1:
+            wkt = wkt[:match.start()] + wkt[match.end():]
+    return wkt
+
+
+def _flip_pole_axes(wkt: str) -> str:
+    """Point the axes of a polar projection away from the other pole.
+
+    The axis along the central meridian moves to the opposite meridian, and the other one stays.
+    """
+    center = next((float(value) * _degrees_per_unit(float(radians)) for name, value, radians in _WKT_ANGLE.findall(wkt)
+                   if name.startswith("Longitude of ")), 0.)
+
+    def flip(match):
+        direction, value, unit, radians = match.groups()
+        scale = _degrees_per_unit(float(radians))
+        meridian = float(value) * scale
+        if abs((meridian - center + 90) % 180 - 90) < 45:
+            meridian += 180
+        meridian = 180 - (180 - meridian) % 360
+        return f'{"south" if direction == "north" else "north"},MERIDIAN[{meridian / scale:.15g},{unit}{radians}'
+
+    return re.sub(r'\b(north|south),\s*MERIDIAN\[([-+0-9.eE]+),\s*(ANGLEUNIT\["[^"]+",)\s*([-+0-9.eE]+)', flip, wkt)
+
+
+def _customize_wkt(wkt: str, flipped: bool) -> str:
+    """Remove what identifies or describes the registered CRS before a latitude changed.
+
+    Other software can prefer the identifier or the name to the parameters. The base CRS keeps its own.
+    """
+    node, conversion = _projected_crs_node(wkt)
+    text = wkt[node]
+    method = re.search(r'METHOD\["((?:[^"]|"")*)"', wkt[conversion])[1]
+    text = re.sub(rf'^PROJCRS\[{_WKT_TEXT}', lambda m: f'PROJCRS["Custom {method}"', text)
+    text = re.sub(rf'\bCONVERSION\[{_WKT_TEXT}', 'CONVERSION["Custom"', text, count=1)
+    nested = rf'(?:[^\]\["]|{_WKT_TEXT})'
+    text = re.sub(rf',\s*USAGE\[(?:{nested}|\[{nested}*\])*\]', "", text)
+    if flipped:
+        text = _flip_pole_axes(text)
+    wkt = wkt[:node.start] + _remove_own_ids(text) + wkt[node.stop:]
+    wkt = re.sub(rf'^COMPOUNDCRS\[{_WKT_TEXT}', 'COMPOUNDCRS["Custom"', wkt)
+    return _remove_own_ids(wkt)
+
+
+def _check_projection(srs, original=None):
+    """Reject a projection that PROJ silently collapses, misplaces or reads differently.
+
+    original is the CRS before the latitude overrides, if any.
+    """
+    wkt = export_wkt2_2019(srs)
+    nodes = _projected_crs_node(wkt)
+    if nodes is None:
+        return
+    method = re.search(r'METHOD\["((?:[^"]|"")*)"((?:,\s*ID\[[^]]*\])*)', wkt[nodes[1]])
+    _check_method_identifier(wkt, method)
+    params = _projection_parameters(srs)
+    origin = _projection_latitudes(wkt)[0]
+    if "proj" not in params:
+        # PROJ has no Mercator (variant A) with another origin than the equator.
+        if original and _projection_parameters(original).get("proj") == "merc":
+            raise RuntimeError(f"PROJ cannot use the latitude of origin {origin:.12g} in this Mercator CRS. "
+                               "Allowed: --lat-orig = 0.")
+        return
+    proj = params["proj"]
+
+    def latitude(key, default=0.):
+        return float(params.get(key, default))
+
+    origin_key = "lat_1" if proj in ("bonne", "loxim") else "lat_0"
+    lo = latitude(origin_key)
+    sp = latitude("lat_1" if proj in ("lcc", "aea", "eqdc") else "lat_ts")
+    sp2 = latitude("lat_2", sp)
+    lat_orig, lat_sp, lat_sp2 = (("--lat-orig", "--lat-sp", "--lat-sp2") if original else
+                                 ("+" + origin_key,
+                                  "+lat_1" if proj in ("lcc", "aea", "eqdc") else "+lat_ts", "+lat_2"))
+    # PROJ treats latitudes closer than 1e-10 radians as equal.
+    tolerance = math.degrees(1e-10)
+    pole = 90 - tolerance
+    rules = []
+    if original and (re.sub("[^a-z]", "", method[1].lower()) == "polarstereographicvarianta"
+                     or re.search(r'"EPSG",\s*0*9810\b', method[2])):
+        # Not a limit that PROJ rounds to, but the only two values. 1e-12 covers other angle units.
+        rules.append((abs(abs(origin) - 90) < 1e-12, f"{lat_orig} = -90 or 90"))
+    if proj in ("eqc", "cea", "merc", "wag3"):
+        rules.append((abs(sp) < pole, f"-90 < {lat_sp} < 90"))
+    elif proj == "stere" and original and "lat_ts" in params:
+        # The sign of the standard parallel selects the pole.
+        rules.append((sp < 0, f"-90 <= {lat_sp} < 0") if _projection_latitudes(export_wkt2_2019(original))[1] < 0
+                     else (sp > 0, f"0 < {lat_sp} <= 90"))
+    elif proj in ("omerc", "somerc", "col_urban"):
+        rules.append((abs(lo) < pole, f"-90 < {lat_orig} < 90"))
+    elif proj in ("murd2", "pconic"):
+        low, high = _conic_latitude_limits(params)[:2]
+        rules.append((lo > low + tolerance, f"{low:.12g} < {lat_orig}") if low > -90 else
+                     (lo < high - tolerance, f"{lat_orig} < {high:.12g}"))
+    elif proj in ("krovak", "mod_krovak"):
+        rules.append((lo > -pole, f"-90 < {lat_orig} <= 90"))
+    elif proj == "labrd":
+        rules.append((tolerance < abs(lo) < pole, f"-90 < {lat_orig} < 90, except 0"))
+    elif proj == "bonne":
+        rules.append((abs(lo) > tolerance, f"-90 <= {lat_orig} <= 90, except 0"))
+    elif proj == "lcc" and "lat_2" not in params and sp == lo:
+        rules.append((tolerance < abs(lo) < pole, f"-90 < {lat_orig} < 90, except 0"))
+    elif proj in ("lcc", "aea", "eqdc"):
+        if proj == "lcc":
+            rules.append((max(abs(sp), abs(sp2)) < pole, f"-90 < {lat_sp}, {lat_sp2} < 90"))
+        rules.append((abs(sp + sp2) >= tolerance, f"{lat_sp} and {lat_sp2} that are not opposite (such as -30 and 30)"))
+        if proj == "lcc":
+            # The pole opposite the cone is infinitely far away.
+            rules.append((lo > -pole, f"-90 < {lat_orig} <= 90") if sp + sp2 > 0
+                         else (lo < pole, f"-90 <= {lat_orig} < 90"))
+    for valid, allowed in rules:
+        if not valid:
+            used = [f"{name}={value:.12g}" for name, value, known in (
+                (lat_orig, lo, True), (lat_sp, sp, proj in ("eqc", "cea", "merc", "wag3", "stere", "lcc", "aea", "eqdc")),
+                (lat_sp2, sp2, proj in ("lcc", "aea", "eqdc") and "lat_2" in params))
+                    if known]
+            raise RuntimeError(f"This CRS (+proj={proj} in PROJ) cannot use these latitudes: {', '.join(used)}. "
+                               f"Allowed: {allowed}." + ("" if original else " Correct the CRS definition."))
+    # Some projections have a fixed origin. PROJ does not report another value.
+    if origin is None or _own_proj_string(srs) is not None:
+        origin = lo
+    fixed = _projection_latitudes(export_wkt2_2019(original))[0] if original else -41 if proj == "nzmg" else 0
+    if fixed is not None and abs(origin - fixed) > tolerance and _ignores_origin(params, origin_key):
+        raise RuntimeError(f"PROJ ignores the latitude of origin {origin:.12g} in this CRS (+proj={proj} in PROJ). "
+                           f"Allowed: {lat_orig} = {fixed:.12g}." + ("" if original else " Correct the CRS definition."))
+
+
+def _conic_latitude_limits(params):
+    """Return the lowest and highest latitude of these conics and the latitude of the cone apex.
+
+    Their radius contains tan(latitude - central parallel), so it is infinite 90 degrees away
+    and continues on the opposite side of the map. PROJ does not report this.
+    """
+    first = float(params["lat_1"])
+    second = float(params["lat_2"]) if params["proj"] != "ccon" else first
+    center = (first + second) / 2
+    apex = math.copysign(90, center)
+    if params["proj"] == "murd2":
+        # The radius is zero before the pole.
+        ratio = math.sqrt(math.cos(math.radians((second - first) / 2)))
+        apex = center + math.degrees(math.atan(ratio / math.tan(math.radians(center))))
+    return max(-90, center - 90), min(90, center + 90), apex
+
+
+def _check_grid_latitudes(srs, south, north):
+    """Reject grid lines that PROJ would silently place far away or on the opposite side."""
+    params = _projection_parameters(srs)
+    if params.get("proj") not in ("murd2", "pconic", "ccon"):
+        return
+    low, high, apex = _conic_latitude_limits(params)
+    tolerance = math.degrees(1e-10)  # PROJ treats closer latitudes as equal.
+    if apex > 0:
+        valid = south > low + tolerance and north <= apex + tolerance
+        usable = f"{low:.12g} < latitude <= {math.floor(apex * 1e4) / 1e4:.12g}"
+    else:
+        valid = south >= apex - tolerance and north < high - tolerance
+        usable = f"{math.ceil(apex * 1e4) / 1e4:.12g} <= latitude < {high:.12g}"
+    if not valid:
+        raise RuntimeError(
+            f"The grid from latitude {south:.12g} to {north:.12g} is outside the usable latitudes of "
+            f"+proj={params['proj']}: {usable}. PROJ would place lines far away or on the opposite side of the map "
+            "without an error, so -skipf and -p cannot skip them. Restrict the latitudes with -e. "
+            "With --raster, a smaller -g can also help.")
+
+
+def _ignored_by_qgis(srs):
+    """List what QGIS can ignore because it takes the CRS for a registered one.
+
+    QGIS compares the WKT parameters only. It does not see options that WKT keeps as a PROJ
+    string, and it also accepts another prime meridian.
+    """
+    if _projected_crs_node(export_wkt2_2019(srs)) is None:
+        return []
+    tokens = re.sub(r"\s*=\s*", "=", _own_proj_string(srs) or "").split()
+    found = ["+" + token.lstrip("+") for token in tokens if re.fullmatch(r"\+*(?:R_\w+(?:=.*)?|over)", token)]
+    if (srs.GetAuthorityCode("PROJCS") is None and srs.GetAuthorityCode("GEOGCS") is None
+            and float(srs.GetAttrValue("PRIMEM", 1) or 0) != 0):
+        found.append("+pm")
+    return found
+
+
+def _warn_about_qgis(srs):
+    ignored = _ignored_by_qgis(srs)
+    if not ignored:
+        return
+    advice = []
+    if any(option.startswith("+R_") for option in ignored):
+        advice.append("If a fixed radius suits your data, use +R=<metres> instead of the sphere option.")
+    if "+over" in ignored:
+        advice.append("Without longitudes beyond 180 degrees from the central meridian, +over is not needed.")
+    if "+pm" in ignored:
+        advice.append("If one exists, use a CRS code with this prime meridian.")
+    _emit(f"WARNING: QGIS can mistake this CRS for a registered one, such as EPSG:4087, and ignore {' '.join(ignored)}. "
+          "It then shows the grid in the wrong place, kilometres or even a whole map width away. The saved CRS is "
+          f"correct. Check that QGIS does not show a registered code as the layer CRS. {' '.join(advice)}",
+          file=sys.stderr, flush=True)
+
+
+def _check_transformation(geographic, srs, extent=None):
+    """Try the projection, because PROJ rejects some definitions only when it converts.
+
+    Some projections show only a small area, so the centre and the requested extent are tried too.
+    """
+    params = _projection_parameters(srs)
+    lon = float(params.get("lon_0", params.get("lonc", _get_projection_center_lat_lon(srs)[1] or 0)))
+    points = [(lon + 5, lat) for lat in range(-80, 81, 20)] + [(lon, float(params.get("lat_0", 0)))]
+    if extent is not None:
+        west, south, east, north = extent
+        points += [(x, y) for x in np.linspace(west, east, 5) for y in np.linspace(south, north, 5)]
+    points = np.array(points, dtype=float)
+    try:
+        xy = _raster_xy(osr.CoordinateTransformation(geographic, srs), points)
+        problem = None if np.isfinite(xy).all(axis=1).any() else "no usable operation"
+    except RuntimeError as error:
+        problem = error
+    if problem:
+        raise RuntimeError("PROJ cannot convert to this CRS. Check its projection and parameters, including "
+                           f"--lat-orig/--lat-sp/--lat-sp2. PROJ reported: {problem}")
+
+
+def _check_method_identifier(wkt, method):
+    """Reject a METHOD whose name and EPSG identifier mean different projections. PROJ would pick one silently."""
+    if not re.search(r'ID\["EPSG"', method[2]):
+        return
+    found = []
+    for text in (f'METHOD["{method[1]}"', f'METHOD["x"{method[2]}'):
+        other = osr.SpatialReference()
+        try:
+            other.ImportFromWkt(wkt.replace(method[0], text, 1))
+        except RuntimeError:
+            return
+        found.append(_projection_parameters(other).get("proj"))
+    if None not in found and found[0] != found[1]:
+        raise RuntimeError(f'The METHOD of this CRS is contradictory: the name "{method[1]}" and its EPSG identifier mean '
+                           f"different projections (+proj={found[0]} and +proj={found[1]} in PROJ). Correct the definition.")
+
+
+def _ignores_origin(params, key):
+    """Tell whether PROJ gives the same coordinates for another latitude of origin."""
+    if key not in params:
+        return True
+    lon = float(params.get("lonc", params.get("lon_0", 0))) + 5
+    points = [(lon, lat) for lat in range(-80, 81, 20)]
+    geographic = osr.SpatialReference()
+    geographic.SetFromUserInput("+proj=longlat +ellps=WGS84 +type=crs")
+    geographic.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    origin = float(params[key])
+    results = []
+    for value in (origin, origin - 1 if origin > 0 else origin + 1):
+        srs = osr.SpatialReference()
+        try:
+            srs.SetFromUserInput(" ".join(f"+{k}={v}" if v else f"+{k}" for k, v in {**params, key: value}.items()))
+            srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+            results.append(_raster_xy(osr.CoordinateTransformation(geographic, srs), np.array(points, dtype=float)))
+        except RuntimeError:
+            return False
+    valid = np.isfinite(results).all(axis=(0, 2))
+    return bool(valid.any() and (np.abs(results[0][valid] - results[1][valid]) < 1e-3).all())
+
+
+def _projection_latitudes(wkt):
+    """The latitudes in degrees that --lat-orig, --lat-sp and --lat-sp2 change, or None."""
+    angles = [(name, float(v) * _degrees_per_unit(float(radians))) for name, v, radians in _WKT_ANGLE.findall(wkt)]
+    return [next((angle for name, angle in angles if name in names), None) for names in _LATITUDE_PARAMETERS.values()]
 
 
 def _override_projection_latitude_parameters(srs, lat_orig=None, lat_sp=None, lat_sp2=None):
@@ -1018,29 +1451,20 @@ def _override_projection_latitude_parameters(srs, lat_orig=None, lat_sp=None, la
         return srs, {}
 
     wkt = export_wkt2_2019(srs)
-    if lat_orig is not None:
-        if 'METHOD["Polar Stereographic (variant A)"' in wkt and abs(lat_orig) != 90:
-            raise RuntimeError("--lat-orig must be -90 or 90 for Polar Stereographic (variant A).")
-        equatorial = ("Mercator (variant A)", "Mercator (Spherical)", "Popular Visualisation Pseudo Mercator")
-        if lat_orig != 0 and any(f'METHOD["{method}"' in wkt for method in equatorial):
-            raise RuntimeError("--lat-orig must be 0 for this Mercator projection.")
+    # PROJ reads this remark instead of the WKT parameters, so changing them has no effect.
+    embedded = _own_proj_string(srs)
+    if embedded is not None:
+        raise RuntimeError("--lat-orig/--lat-sp/--lat-sp2 have no effect on this CRS, because PROJ uses the "
+                           f"PROJ string stored in it: {embedded}\n"
+                           "Pass that string to -srs with the latitude you need, and remove these options.")
 
-    specs = [
-        ("lat_orig", lat_orig, [
-            "Latitude of false origin", "Latitude of natural origin", "Latitude of origin",
-            "Latitude of true origin", "Latitude of center", "Latitude of projection centre",
-            "Latitude of projection center",
-        ]),
-        ("lat_sp", lat_sp, [
-            "Latitude of 1st standard parallel", "Latitude of standard parallel", "Standard parallel 1",
-        ]),
-        ("lat_sp2", lat_sp2, ["Latitude of 2nd standard parallel", "Standard parallel 2"]),
-    ]
+    requested = dict(zip(_LATITUDE_PARAMETERS, (lat_orig, lat_sp, lat_sp2)))
+    original = _projection_latitudes(wkt)
     applied = {}
-    for key, value, candidates in specs:
+    for key, value in requested.items():
         if value is None:
             continue
-        wkt, name = _replace_wkt_parameter_value(wkt, candidates, value)
+        wkt, name = _replace_wkt_parameter_value(wkt, _LATITUDE_PARAMETERS[key], value)
         if name is None:
             available = _list_wkt_parameter_names(wkt)
             raise RuntimeError(
@@ -1048,19 +1472,28 @@ def _override_projection_latitude_parameters(srs, lat_orig=None, lat_sp=None, la
                 f"Available WKT parameter names: {', '.join(available) if available else 'none'}"
             )
         applied[key] = name
+    # PROJ would use 0 degrees for a latitude that the definition lacks.
+    if _projection_parameters(srs).get("proj") in ("lcc", "aea", "eqdc") and original[1:] != [None, None]:
+        names = ("Latitude of false origin", "Latitude of 1st standard parallel", "Latitude of 2nd standard parallel")
+        missing = [name for name, value in zip(names, original) if value is None]
+        if missing:
+            raise RuntimeError(f"The CRS definition lacks {' and '.join(missing)}. Add it before using "
+                               "--lat-orig/--lat-sp/--lat-sp2.")
 
+    # GDAL replaces a definition that keeps the name or identifier of a registered CRS.
+    flipped = lat_orig is not None and abs(original[0]) == 90 and lat_orig == -original[0]
     srs_new = osr.SpatialReference()
-    srs_new.ImportFromWkt(wkt)
+    srs_new.ImportFromWkt(_customize_wkt(wkt, flipped))
     srs_new.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     saved = export_wkt2_2019(srs_new)
-    for key, value, candidates in specs:
+    for key, value in requested.items():
         if value is None:
             continue
         values = [float(v) * _degrees_per_unit(float(radians))
-                  for name, v, radians in _WKT_ANGLE.findall(saved) if name in candidates]
+                  for name, v, radians in _WKT_ANGLE.findall(saved) if name in _LATITUDE_PARAMETERS[key]]
         if len(values) != 1 or not math.isclose(values[0], value, rel_tol=1e-14):
             raise RuntimeError(f"Could not verify a unique --{key.replace('_', '-')} value of {value} in the CRS.")
-
+    _check_projection(srs_new, srs)
     return srs_new, applied
 
 
@@ -2187,18 +2620,11 @@ def _check_geographic_units(srs):
 def _is_equidistant_cylindrical(srs):
     """Tell whether PROJ uses this projection, except for the regular spherical method."""
     wkt = export_wkt2_2019(srs)
-    unquoted = re.sub(r'(?:"[^"]*")+', lambda m: "x" * len(m[0]), wkt)
-    match = re.search(r'\bCONVERSION\[.*?\](?=,\s*CS\[|\],\s*DERIVINGCONVERSION\[)', unquoted, re.DOTALL)
-    if not match:
+    nodes = _projected_crs_node(wkt)
+    if nodes is None:
         return False
-    conversion = wkt[match.start():match.end()]
-    # PROJ uses a PROJ string in the remark of this projected CRS instead of the method.
-    # Read up to its closing bracket, because other CRSs can have such a remark too.
-    end, depth = match.end(), 0
-    while depth >= 0:
-        depth += {"[": 1, "]": -1}.get(unquoted[end], 0)
-        end += 1
-    projection = re.search(r'\bREMARK\["PROJ CRS string:(?:[^"]*?\s)?\+?proj\s*=\s*([^"\s]+)', wkt[match.end():end])
+    conversion = wkt[nodes[1]]
+    projection = re.search(r'(?:^|\s)\+?proj\s*=\s*(\S+)', _own_proj_string(srs) or "")
     if projection:
         return projection[1] == "eqc"
     # The regular forms of the method and of its spherical variant (1029, formerly 9823)
@@ -2251,7 +2677,7 @@ def _prepare_raster(args, outfile):
     if ds is None or not ds.RasterCount:
         raise ValueError("Cannot read raster. Select a georeferenced raster dataset.")
     srs = ds.GetSpatialRef()
-    if not srs or not (srs.IsProjected() or srs.IsGeographic()):
+    if not srs or not (srs.IsProjected() or _is_geographic(srs)):
         raise ValueError("Raster requires a geographic or projected CRS. Assign a CRS or use -srs and -e.")
     if srs.IsCompound():
         srs.StripVertical()
@@ -2259,6 +2685,8 @@ def _prepare_raster(args, outfile):
         source = json.loads(srs.ExportToPROJJSON())["source_crs"]
         srs.SetFromUserInput(json.dumps(source))
     _check_geographic_units(srs)
+    _check_proj_string(srs)
+    _check_projection(srs)
     if args.units == "degrees":
         _check_equidistant_cylindrical(srs)
     gt = ds.GetGeoTransform(can_return_null=True)
@@ -2924,6 +3352,8 @@ def _generate(args):
         args.target_srs.SetFromUserInput(args.srs)
         if args.raster is None:
             _check_geographic_units(args.target_srs)
+            _check_proj_string(args.target_srs, args.srs)
+            _check_projection(args.target_srs)
             if args.units == "degrees":
                 _check_equidistant_cylindrical(args.target_srs)
     if args.units == "meters":
@@ -3015,32 +3445,30 @@ def _run(args, outfile):
     if hasattr(osr, "OAMS_TRADITIONAL_GIS_ORDER"):
         t_srs_i.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
 
-    use_wkt2 = _needs_wkt2_for_spherical_method(t_srs_i)
     overrides_requested = any(v is not None for v in (args.lat_orig, args.lat_sp, args.lat_sp2))
     applied_overrides = {}
     if overrides_requested:
-        if t_srs_i.IsGeographic() == 1:
+        if _is_geographic(t_srs_i):
             raise RuntimeError("--lat-orig/--lat-sp/--lat-sp2 require a projected target CRS.")
-        original_srs = t_srs_i
         t_srs_i, applied_overrides = _override_projection_latitude_parameters(
             t_srs_i,
             lat_orig=args.lat_orig,
             lat_sp=args.lat_sp,
             lat_sp2=args.lat_sp2,
         )
-        if fmt_key == "gpkg" and not use_wkt2:
-            # WKT2 omits nested IDs that the GeoPackage WKT1 definition previously retained.
-            for node in ("SPHEROID", "DATUM", "PRIMEM", "PROJCS|UNIT"):
-                code = original_srs.GetAuthorityCode(node)
-                if code and code.isdigit() and not t_srs_i.GetAuthorityCode(node):
-                    t_srs_i.SetAuthority(node, original_srs.GetAuthorityName(node), int(code))
-        else:
-            # A modified projection no longer has the original authority code.
-            t_srs_i.ImportFromWkt(_strip_root_authority_from_wkt(export_wkt2_2019(t_srs_i)))
-            t_srs_i.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+
+    t_srs_geog = _grid_geographic_crs(t_srs_i) if args.units == "degrees" else None
+    if t_srs_i.IsProjected() and t_srs_i.GetInvFlattening() != 0:
+        grid_note = "Grid and -e use metres."
+        if t_srs_geog is not None:
+            grid_type = "planetocentric" if _has_planetocentric_latitudes(t_srs_geog) else "geodetic (planetographic)"
+            grid_note = f"Grid and -e use {grid_type} latitudes."
+        _emit(f"[INFO] Ellipsoidal base CRS. {grid_note} "
+              "PROJ uses geodetic latitudes for the origin and standard parallels.")
 
     if fmt_key == "geoparquet":
         args.parquet_crs = t_srs_i
+    _warn_about_qgis(t_srs_i)
 
     if args.units == "meters":
         if args.dry_run:
@@ -3052,7 +3480,7 @@ def _run(args, outfile):
         )
         return
 
-    if t_srs_i.IsGeographic() == 1:
+    if _is_geographic(t_srs_i):
         projected = False
         proj_type = None
     else:
@@ -3061,13 +3489,15 @@ def _run(args, outfile):
         if proj_type is None:
             proj_type = "Unknown projection"
 
-    # Geographic base CRS used to generate the graticule
-    t_srs_geog = _grid_geographic_crs(t_srs_i)
     west_positive = any(t_srs_geog.GetAxisOrientation(None, i) == osr.OAO_West for i in range(2))
 
     center_lat, center_lon = (None, None)
     if projected:
         center_lat, center_lon = _get_projection_center_lat_lon(t_srs_i)
+        # PROJ's origin is geodetic. The point and its label use the grid's latitude type.
+        if center_lat is not None and 0 < abs(center_lat) < 90 and _has_planetocentric_latitudes(t_srs_geog):
+            ratio = t_srs_geog.GetSemiMinor() / t_srs_geog.GetSemiMajor()
+            center_lat = math.degrees(math.atan(ratio ** 2 * math.tan(math.radians(center_lat))))
         if center_lat is None and proj_type == "Mercator_1SP":
             center_lat = 0.
         if center_lon is None:
@@ -3088,6 +3518,9 @@ def _run(args, outfile):
     xmax = max(ulx, lrx)
     ymin = min(lry, uly)
     ymax = max(lry, uly)
+    if projected:
+        _check_transformation(t_srs_geog, t_srs_i, (xmin, ymin, xmax, ymax))
+        _check_grid_latitudes(t_srs_i, ymin, ymax)
 
     # Near-global extent check
     global_like = (
@@ -3427,6 +3860,7 @@ def _run(args, outfile):
         )
 
     # Passing an SRS object to VectorTranslate serializes it as WKT1.
+    use_wkt2 = _needs_wkt2(t_srs_i)
     target = export_wkt2_2019(t_srs_i) if use_wkt2 else t_srs_i
     vt_opts = gdal.VectorTranslateOptions(
         format=ogr_driver_name,
@@ -3434,7 +3868,7 @@ def _run(args, outfile):
         layerName=layer_name,
         dstSRS=target,
         # WKT1 loses the spherical axes of planetocentric geographic CRSs.
-        srcSRS=export_wkt2_2019(line_srs) if projected and (not project_lines or use_wkt2) else line_srs,
+        srcSRS=export_wkt2_2019(line_srs) if use_wkt2 or projected and not project_lines else line_srs,
         datasetCreationOptions=ds_create_opts,
         layerCreationOptions=[
             "SPATIAL_INDEX=YES",

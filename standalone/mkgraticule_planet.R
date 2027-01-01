@@ -6,7 +6,7 @@ suppressPackageStartupMessages({
   library(RSQLite)
 })
 
-VERSION <- "2.4.1"
+VERSION <- "2.5.0"
 args <- commandArgs(trailingOnly = TRUE)
 
 usage <- function(status = 0) {
@@ -45,6 +45,7 @@ usage <- function(status = 0) {
     "  -s, -srs, --srs SRS\n",
     "      Set target spatial reference (IAU/EPSG code, PROJ/WKT string, or .wkt/.prj file).\n",
     "      Required for 2D output unless using --raster.\n",
+    "      A warning appears if QGIS can ignore a part of the CRS, such as +R_A, +over or +pm in a PROJ string.\n",
     "      See https://spatialreference.org/\n",
     "  -raster, --raster PATH\n",
     "      Use a raster's CRS and round its bounds outward to the grid. Exclusive with -srs and -e.\n",
@@ -55,6 +56,7 @@ usage <- function(status = 0) {
     "  -e, --extent ulx uly lrx lry\n",
     "      Set a spatial extent of the output file\n",
     "      Maps to: lon-min lat-max lon-max lat-min\n",
+    "      Use planetocentric latitudes for a planetocentric grid and geodetic latitudes for a planetographic grid.\n",
     "      Requires ulx < lrx and uly > lry.\n",
     "      Default: -180 90 180 -90 (global)\n",
     "      With -u meters, specify projected metres or use --raster.\n",
@@ -98,11 +100,19 @@ usage <- function(status = 0) {
     "      If not set, defaults to 'grid' (points layer: 'point').\n",
     "  -lo, --lat-orig VALUE\n",
     "      Overwrite latitude of origin / false origin / natural origin in the target projected CRS (degrees).\n",
+    "      On ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\n",
+    "      Use with a CRS code or WKT. Not allowed with a PROJ string or a file that contains one: set +lat_0 there instead.\n",
+    "      The output CRS becomes a custom CRS without the original code.\n",
+    "      If the CRS cannot use the value, the error shows the allowed values.\n",
     "  -ls, --lat-sp VALUE\n",
     "      Overwrite standard parallel in the target projected CRS.\n",
     "      For 2SP projections, this overwrites the 1st standard parallel (degrees).\n",
+    "      On ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\n",
+    "      Not allowed with a PROJ string: set +lat_ts or +lat_1 in the string instead.\n",
     "  -ls2, --lat-sp2 VALUE\n",
     "      Overwrite the 2nd standard parallel in the target projected CRS (degrees).\n",
+    "      On ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\n",
+    "      Not allowed with a PROJ string: set +lat_2 in the string instead.\n",
     "PLY options (requires Rvcg only when generating PLY):\n",
     "  -mesh, --input-mesh FILE       Input OBJ/mesh shape model (required for PLY).\n",
     "  -rorig, --ray-orig X Y Z       Ray origin (default: 0 0 0).\n",
@@ -645,20 +655,25 @@ fix_spatialite_crs_wkt <- function(output, wkt) {
   )
 }
 
-needs_wkt2_for_spherical_method <- function(crs) {
-  # Use WKT2 because WKT1 can lose the distinction between spherical and ellipsoidal methods.
-  methods <- c("Orthographic (Spherical)", "Lambert Azimuthal Equal Area (Spherical)", "PROJ mill")
-  any(vapply(methods, function(m) grepl(sprintf('METHOD["%s"', m), crs$wkt, fixed = TRUE), logical(1)))
+needs_wkt2 <- function(crs) {
+  # WKT1 loses planetocentric latitudes.
+  if (grepl("^GEODCRS\\[(?s:.*)\\bCS\\[spherical,", crs$wkt, perl = TRUE)) return(TRUE)
+  # GDAL drops the PROJ string in the remark of the projection, such as +R_A or +over, from WKT1.
+  if (!is.null(own_proj_string(crs))) return(TRUE)
+  # WKT1 can also lose the distinction between spherical and ellipsoidal methods.
+  params <- projection_parameters(crs)
+  proj <- if (is.null(params[["proj"]])) "" else params[["proj"]]
+  proj == "mill" || proj == "ortho" && identical(params[["f"]], "0") || proj == "laea" && !is.null(params[["R_A"]])
 }
 
-fix_gpkg_crs_wkt <- function(gpkg, srs_code) {
+fix_gpkg_crs_wkt <- function(gpkg, srs_code, local_id = FALSE) {
   crs_obj <- st_crs(srs_code)
   auth <- extract_outer_authority(srs_code)
   con <- dbConnect(SQLite(), gpkg)
   on.exit(dbDisconnect(con), add = TRUE)
 
-  if (needs_wkt2_for_spherical_method(crs_obj)) {
-    # Modified projections and codes such as IGNF:MILLER need the local GeoPackage ID.
+  if (local_id) {
+    # Custom projections and codes such as IGNF:MILLER need the local GeoPackage ID.
     auth <- dbGetQuery(con, "SELECT srs_id AS code FROM gpkg_geometry_columns LIMIT 1")
   }
   if (is.null(auth)) {
@@ -722,58 +737,6 @@ is_geographic_input <- function(srs_code) {
   identical(key, "GEOGCRS") || identical(key, "GEODCRS") || identical(key, "GEOGCS") || identical(key, "GEODETICCRS")
 }
 
-extract_base_geographic_authority <- function(wkt) {
-  for (node_name in c("BASEGEOGCRS", "BASEGEODCRS", "GEOGCRS", "GEODCRS", "GEOGCS")) {
-    node_txt <- extract_wkt_node(wkt, node_name)
-    auth <- extract_last_authority_from_text(node_txt)
-    if (!is.null(auth)) {
-      return(sprintf("%s:%s", auth$auth, auth$code))
-    }
-  }
-
-  NULL
-}
-
-fallback_geographic_crs_from_wkt <- function(wkt) {
-  ellipsoid_patterns <- c(
-    '(?s)ELLIPSOID\\[[^,]*,\\s*([0-9.]+)\\s*,\\s*([0-9.]+)',
-    '(?s)SPHEROID\\[[^,]*,\\s*([0-9.]+)\\s*,\\s*([0-9.]+)'
-  )
-
-  a <- invf <- NULL
-  for (pat in ellipsoid_patterns) {
-    m <- regexec(pat, wkt, perl = TRUE)
-    parts <- regmatches(wkt, m)[[1]]
-    if (length(parts) >= 3) {
-      a <- as.numeric(parts[2])
-      invf <- as.numeric(parts[3])
-      break
-    }
-  }
-
-  if (is.null(a) || is.na(a) || is.null(invf) || is.na(invf)) {
-    stop("Could not infer geographic base CRS from -srs.")
-  }
-
-  b <- if (abs(invf) < 1e-12) a else a * (1 - 1 / invf)
-
-  pm <- 0
-  m <- regexec('(?s)PRIMEM\\[[^,]*,\\s*([-0-9.]+)', wkt, perl = TRUE)
-  parts <- regmatches(wkt, m)[[1]]
-  if (length(parts) >= 2) {
-    pm <- suppressWarnings(as.numeric(parts[2]))
-    if (is.na(pm)) pm <- 0
-  }
-
-  paste(
-    "+proj=longlat",
-    sprintf("+a=%s", format(a, scientific = FALSE, trim = TRUE, digits = 15)),
-    sprintf("+b=%s", format(b, scientific = FALSE, trim = TRUE, digits = 15)),
-    sprintf("+pm=%s", format(pm, scientific = FALSE, trim = TRUE, digits = 15)),
-    "+no_defs +type=crs"
-  )
-}
-
 infer_geo_crs_from_srs <- function(srs_code) {
   crs_obj <- st_crs(srs_code)
   if (is.na(crs_obj)) {
@@ -784,15 +747,36 @@ infer_geo_crs_from_srs <- function(srs_code) {
     return(srs_code)
   }
 
-  wkt <- crs_obj$wkt
-  auth <- extract_base_geographic_authority(wkt)
-  if (!is.null(auth)) {
+  # A PROJ string can hold a datum shift. The base CRS needs the same one, or PROJ would apply it to the grid.
+  embedded <- own_proj_string(crs_obj)
+  if (!is.null(embedded) && grepl("towgs84|nadgrids|datum", embedded)) {
+    tokens <- strsplit(trimws(gsub("\\s*=\\s*", "=", embedded)), "\\s+")[[1]]
+    datum <- grep("^\\+?(?:datum|ellps|[abfR]|rf|es|towgs84|nadgrids|pm)=", tokens, perl = TRUE, value = TRUE)
+    return(paste(c("+proj=longlat", sub("^\\+*", "+", datum), "+no_defs +type=crs"), collapse = " "))
+  }
+
+  # Read the base CRS of the projection, not another CRS of a bound or compound CRS.
+  node <- projected_crs_node(crs_obj$wkt)
+  base <- if (!is.null(node)) extract_wkt_node(node$text, "(?:BASEGEOGCRS|BASEGEODCRS)")
+  if (is.null(base)) stop("Could not infer geographic base CRS from -srs.")
+  found <- extract_last_authority_from_text(base)
+  if (!is.null(found)) {
+    auth <- sprintf("%s:%s", found$auth, found$code)
     # Legacy IAU identifiers may be absent from the local PROJ database.
     if (!startsWith(auth, "IAU") ||
         tryCatch(!is.na(st_crs(auth)), error = function(e) FALSE)) return(auth)
   }
 
-  fallback_geographic_crs_from_wkt(wkt)
+  # The same datum and prime meridian, so that the projection is the only operation.
+  base <- sub(",\\s*ID\\[[^]]+\\]\\s*\\]\\s*$", "]", base, perl = TRUE)
+  contents <- sub("\\]$", "", sub("^BASEGEO(?:G|D)CRS\\[", "", base, perl = TRUE))
+  if (startsWith(base, "BASEGEODCRS")) {
+    # PROJ writes this keyword for planetocentric latitudes, as with +geoc.
+    return(paste0("GEODCRS[", contents, ',CS[spherical,2],AXIS["planetocentric latitude (U)",north],',
+                  'AXIS["planetocentric longitude (V)",east],ANGLEUNIT["degree",0.0174532925199433]]'))
+  }
+  paste0("GEOGCRS[", contents,
+         ',CS[ellipsoidal,2],AXIS["longitude",east],AXIS["latitude",north],ANGLEUNIT["degree",0.0174532925199433]]')
 }
 
 terminal_width <- function(default = 80L) {
@@ -830,6 +814,7 @@ authority_label <- function(srs_code) {
     return(sprintf("%s:%s", auth$auth, auth$code))
   }
   crs_obj <- st_crs(srs_code)
+  if (!is.na(wkt_top_keyword(srs_code))) return(crs_obj$Name)
   if (!is.null(crs_obj$input) && !is.na(crs_obj$input) && nzchar(crs_obj$input)) {
     return(crs_obj$input)
   }
@@ -1120,88 +1105,436 @@ replace_wkt_parameter_value <- function(wkt, param_names, new_value) {
   list(wkt = sub(pat, paste0('\\1', value_txt), wkt, perl = TRUE), matched = name)
 }
 
-override_projection_latitude_parameters <- function(crs_obj, lat_orig = NULL, lat_sp = NULL, lat_sp2 = NULL) {
-  if (is.null(lat_orig) && is.null(lat_sp) && is.null(lat_sp2)) {
-    return(list(crs = crs_obj, applied = list()))
+# Quoted text in WKT. A doubled quote stands for one.
+WKT_TEXT <- '"(?:[^"]|"")*"'
+
+LATITUDE_PARAMETERS <- list(
+  lat_orig = c("Latitude of false origin", "Latitude of natural origin", "Latitude of origin",
+               "Latitude of true origin", "Latitude of center", "Latitude of projection centre",
+               "Latitude of projection center"),
+  lat_sp = c("Latitude of 1st standard parallel", "Latitude of standard parallel", "Standard parallel 1"),
+  lat_sp2 = c("Latitude of 2nd standard parallel", "Standard parallel 2")
+)
+
+# Replace quoted text by as many letters, so that brackets in names do not count.
+mask_wkt_text <- function(wkt) {
+  quoted <- gregexpr('(?:"[^"]*")+', wkt, perl = TRUE)
+  regmatches(wkt, quoted) <- lapply(regmatches(wkt, quoted), function(s) strrep("x", nchar(s)))
+  wkt
+}
+
+# Find the projected CRS, its conversion and what follows the conversion in a WKT2 string.
+projected_crs_node <- function(wkt) {
+  unquoted <- mask_wkt_text(wkt)
+  start <- regexpr('(?s)\\bCONVERSION\\[.*?\\](?=,\\s*CS\\[|\\],\\s*DERIVINGCONVERSION\\[)', unquoted, perl = TRUE)
+  if (start < 0) return(NULL)
+  after <- start + attr(start, "match.length")
+  # Read up to its closing bracket, because other CRSs can have a remark too.
+  brackets <- strsplit(substring(unquoted, after), "")[[1]]
+  end <- after - 1 + match(-1, cumsum((brackets == "[") - (brackets == "]")))
+  first <- max(gregexpr("PROJCRS[", substr(unquoted, 1, start), fixed = TRUE)[[1]])
+  list(start = first, end = end, text = substr(wkt, first, end),
+       conversion = substr(wkt, start, after - 1), rest = substr(wkt, after, end))
+}
+
+# The PROJ string in the remark of the projected CRS itself. PROJ uses it instead of the method.
+own_proj_string <- function(crs) {
+  node <- projected_crs_node(crs$wkt)
+  if (is.null(node)) return(NULL)
+  found <- regmatches(node$rest, regexpr('\\bREMARK\\["PROJ CRS string:\\s*\\K[^"]*', node$rest, perl = TRUE))
+  if (length(found)) found else NULL
+}
+
+PROJ_ANGLES <- c("lat_0", "lat_1", "lat_2", "lat_ts", "lon_0", "lonc", "alpha", "gamma")
+
+# An angle of a PROJ string in degrees. PROJ also accepts forms such as 30N, 30d30 and 0.5r.
+proj_angle <- function(key, text) {
+  if (grepl("^[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?$", text, perl = TRUE)) return(as.numeric(text))
+  read <- tryCatch(suppressWarnings(st_crs(paste0("+proj=tmerc +lon_0=", text, " +ellps=WGS84 +type=crs"))$proj4string),
+                   error = function(e) "")
+  found <- regmatches(read, regexpr("\\+lon_0=\\K\\S+", read, perl = TRUE))
+  if (!isTRUE(nzchar(found))) stop(sprintf("PROJ cannot read the angle +%s=%s in this CRS.", key, text))
+  as.numeric(found)
+}
+
+# Reject a PROJ string that PROJ silently reads as another projection. text is the value of -srs.
+check_proj_string <- function(crs, text = "") {
+  node <- projected_crs_node(crs$wkt)
+  if (is.null(node)) return(invisible(NULL))
+  own <- own_proj_string(crs)
+  given_string <- read_proj_string(text)
+  # PROJ drops +geoc from some of these strings and cannot convert the others.
+  planetocentric <- grepl("BASEGEODCRS[", node$text, fixed = TRUE) ||
+    any(grepl("(?:^|\\s)\\+?geoc(?:\\s|$)", c(own, given_string), perl = TRUE))
+  if (planetocentric && (!is.null(own) || grepl("BOUNDCRS[", substr(crs$wkt, 1, node$start - 1), fixed = TRUE))) {
+    stop("PROJ cannot combine planetocentric latitudes (+geoc) with a datum shift or with options that ",
+         "WKT cannot express, such as +R_A, +over or +lon_wrap. Remove +geoc or the other options.")
   }
+  string <- if (is.null(given_string)) own else given_string
+  if (is.null(string)) return(invisible(NULL))
+  tokens <- sub("^\\++", "", strsplit(trimws(gsub("\\s*=\\s*", "=", string)), "\\s+")[[1]])
+  keys <- sub("=.*", "", tokens)
+  tokens <- tokens[keys %in% PROJ_ANGLES & !duplicated(keys)]
+  values <- sub("^[^=]*=?", "", tokens)
+  names(values) <- sub("=.*", "", tokens)
+  given <- mapply(proj_angle, names(values), values)
+  params <- projection_parameters(crs)
+  used <- vapply(params[intersect(PROJ_ANGLES, names(params))], as.numeric, numeric(1))
+  proj <- if (is.null(params[["proj"]])) "" else params[["proj"]]
+  has <- function(key, where) key %in% names(where)
+  problem <- NULL
+  for (key in names(values)) {
+    if (startsWith(key, "lat_") && has(key, used) && abs(used[[key]] - given[[key]]) > 1e-9) {
+      problem <- sprintf("+%s=%s becomes +%s=%.12g", key, values[[key]], key, used[[key]])
+      break
+    }
+  }
+  for (added in list(c("lcc", "lat_1", "lat_2"), c("omerc", "gamma", "alpha"))) {
+    if (proj == added[1] && has(added[2], given) && !has(added[3], given) && has(added[3], used)) {
+      problem <- sprintf("PROJ adds +%s=%.12g", added[3], used[[added[3]]])
+    }
+  }
+  origin <- if (has("lat_0", used)) used[["lat_0"]] else 0
+  if (proj == "stere" && has("lat_ts", given) && abs(origin) != 90 && given[["lat_ts"]] != origin) {
+    problem <- sprintf("PROJ ignores +lat_ts=%s, because +lat_0 is not a pole", values[["lat_ts"]])
+  }
+  if (!is.null(problem)) {
+    stop(sprintf(paste0("PROJ would use another projection than this PROJ string (+proj=%s): %s. ",
+                        "Correct the string, for example with consistent signs or the missing parameter."), proj, problem))
+  }
+}
+
+# The projection that PROJ really uses, as the parameters of a PROJ string. PROJ accepts many method
+# names and identifiers and rounds angles, so its own result is the reference. Angles are in decimal degrees.
+projection_parameters <- function(crs) {
+  node <- projected_crs_node(crs$wkt)
+  if (is.null(node)) return(list())
+  # The datum does not matter here. An unknown one keeps GDAL from looking for grid files online.
+  embedded <- own_proj_string(crs)
+  if (is.null(embedded)) {
+    definition <- paste0('PROJCRS["x",BASEGEOGCRS["x",DATUM["x",ELLIPSOID["x",6378137,298.257223563]]],',
+                         node$conversion, ',CS[Cartesian,2],AXIS["x",east],AXIS["y",north],LENGTHUNIT["metre",1]]')
+  } else {
+    other <- paste0("^\\+?(?:datum|ellps|[abfR]|rf|es|towgs84|nadgrids|geoidgrids|geoid_crs|pm|over|lon_wrap|title|",
+                    "R_\\w+|units|vunits|to_meter|vto_meter|type|no_defs|wktext)(?:=.*)?$")
+    tokens <- strsplit(trimws(gsub("\\s*=\\s*", "=", embedded)), "\\s+")[[1]]
+    tokens <- sub("^\\+*", "+", tokens[!grepl(other, tokens, perl = TRUE)])
+    definition <- paste(c(tokens, "+ellps=WGS84 +type=crs"), collapse = " ")
+  }
+  text <- tryCatch(suppressWarnings(st_crs(definition)$proj4string), error = function(e) NA_character_)
+  if (is.null(text) || is.na(text) || !nzchar(text)) return(list())
+  tokens <- sub("^\\+", "", strsplit(trimws(text), "\\s+")[[1]])
+  tokens <- tokens[!duplicated(sub("=.*", "", tokens))]
+  params <- setNames(as.list(ifelse(grepl("=", tokens, fixed = TRUE), sub("^[^=]*=", "", tokens), "")), sub("=.*", "", tokens))
+  for (key in intersect(PROJ_ANGLES, names(params))) {
+    params[[key]] <- format(proj_angle(key, params[[key]]), digits = 15, scientific = FALSE, trim = TRUE)
+  }
+  params
+}
+
+# The latitudes in degrees that --lat-orig, --lat-sp and --lat-sp2 change, or NA.
+projection_latitudes <- function(wkt) {
+  angles <- wkt_angle_parameters(wkt)
+  vapply(LATITUDE_PARAMETERS, function(names) {
+    i <- which(angles$name %in% names)
+    if (length(i)) angles$value[i[1]] * angles$degrees_per_unit[i[1]] else NA_real_
+  }, numeric(1))
+}
+
+# Reject a projection that PROJ silently collapses, misplaces or reads differently.
+# original is the CRS before the latitude overrides, if any.
+check_projection <- function(crs, original = NULL) {
+  node <- projected_crs_node(crs$wkt)
+  if (is.null(node)) return(invisible(NULL))
+  method <- regmatches(node$conversion, regexec('METHOD\\["((?:[^"]|"")*)"((?:,\\s*ID\\[[^]]*\\])*)',
+                                                node$conversion, perl = TRUE))[[1]]
+  check_method_identifier(crs$wkt, method)
+  params <- projection_parameters(crs)
+  overridden <- !is.null(original)
+  origin <- projection_latitudes(crs$wkt)[[1]]
+  proj <- params[["proj"]]
+  if (is.null(proj)) {
+    # PROJ has no Mercator (variant A) with another origin than the equator.
+    if (overridden && identical(projection_parameters(original)[["proj"]], "merc")) {
+      stop(sprintf("PROJ cannot use the latitude of origin %.12g in this Mercator CRS. Allowed: --lat-orig = 0.", origin))
+    }
+    return(invisible(NULL))
+  }
+  latitude <- function(key, default = 0) {
+    if (is.null(params[[key]])) default else as.numeric(params[[key]])
+  }
+  conic <- proj %in% c("lcc", "aea", "eqdc")
+  origin_key <- if (proj %in% c("bonne", "loxim")) "lat_1" else "lat_0"
+  lo <- latitude(origin_key)
+  sp <- latitude(if (conic) "lat_1" else "lat_ts")
+  sp2 <- latitude("lat_2", sp)
+  label <- if (overridden) c("--lat-orig", "--lat-sp", "--lat-sp2")
+           else c(paste0("+", origin_key), if (conic) "+lat_1" else "+lat_ts", "+lat_2")
+  # PROJ treats latitudes closer than 1e-10 radians as equal.
+  tolerance <- 1e-10 * 180 / pi
+  pole <- 90 - tolerance
+  correct <- if (overridden) "" else " Correct the CRS definition."
+  require_latitude <- function(valid, allowed, ...) {
+    if (isTRUE(valid)) return(invisible(NULL))
+    shown <- c(TRUE, conic || proj %in% c("eqc", "cea", "merc", "wag3", "stere"), conic && !is.null(params[["lat_2"]]))
+    stop(sprintf("This CRS (+proj=%s in PROJ) cannot use these latitudes: %s. Allowed: %s.%s", proj,
+                 paste(sprintf("%s=%.12g", label, c(lo, sp, sp2))[shown], collapse = ", "),
+                 sprintf(allowed, ...), correct))
+  }
+  if (overridden && (gsub("[^a-z]", "", tolower(method[2])) == "polarstereographicvarianta" ||
+                     grepl('"EPSG",\\s*0*9810\\b', method[3], perl = TRUE))) {
+    # Not a limit that PROJ rounds to, but the only two values. 1e-12 covers other angle units.
+    require_latitude(abs(abs(origin) - 90) < 1e-12, "%s = -90 or 90", label[1])
+  }
+  if (proj %in% c("eqc", "cea", "merc", "wag3")) {
+    require_latitude(abs(sp) < pole, "-90 < %s < 90", label[2])
+  } else if (proj == "stere" && overridden && !is.null(params[["lat_ts"]])) {
+    # The sign of the standard parallel selects the pole.
+    if (projection_latitudes(original$wkt)[[2]] < 0) require_latitude(sp < 0, "-90 <= %s < 0", label[2])
+    else require_latitude(sp > 0, "0 < %s <= 90", label[2])
+  } else if (proj %in% c("omerc", "somerc", "col_urban")) {
+    require_latitude(abs(lo) < pole, "-90 < %s < 90", label[1])
+  } else if (proj %in% c("murd2", "pconic")) {
+    limits <- conic_latitude_limits(params)
+    if (limits$low > -90) require_latitude(lo > limits$low + tolerance, "%.12g < %s", limits$low, label[1])
+    else require_latitude(lo < limits$high - tolerance, "%s < %.12g", label[1], limits$high)
+  } else if (proj %in% c("krovak", "mod_krovak")) {
+    require_latitude(lo > -pole, "-90 < %s <= 90", label[1])
+  } else if (proj == "labrd" || proj == "lcc" && is.null(params[["lat_2"]]) && sp == lo) {
+    require_latitude(abs(lo) > tolerance && abs(lo) < pole, "-90 < %s < 90, except 0", label[1])
+  } else if (proj == "bonne") {
+    require_latitude(abs(lo) > tolerance, "-90 <= %s <= 90, except 0", label[1])
+  } else if (conic) {
+    if (proj == "lcc") require_latitude(max(abs(sp), abs(sp2)) < pole, "-90 < %s, %s < 90", label[2], label[3])
+    require_latitude(abs(sp + sp2) >= tolerance, "%s and %s that are not opposite (such as -30 and 30)", label[2], label[3])
+    # The pole opposite the cone is infinitely far away.
+    if (proj == "lcc" && sp + sp2 > 0) require_latitude(lo > -pole, "-90 < %s <= 90", label[1])
+    if (proj == "lcc" && sp + sp2 < 0) require_latitude(lo < pole, "-90 <= %s < 90", label[1])
+  }
+  # Some projections have a fixed origin. PROJ does not report another value.
+  if (is.na(origin) || !is.null(own_proj_string(crs))) origin <- lo
+  fixed <- if (overridden) projection_latitudes(original$wkt)[[1]] else if (proj == "nzmg") -41 else 0
+  if (!is.na(fixed) && !isTRUE(abs(origin - fixed) <= tolerance) && ignores_origin(params, origin_key)) {
+    stop(sprintf("PROJ ignores the latitude of origin %.12g in this CRS (+proj=%s in PROJ). Allowed: %s = %.12g.%s",
+                 origin, proj, label[1], fixed, correct))
+  }
+}
+
+# Reject a METHOD whose name and EPSG identifier mean different projections. PROJ would pick one silently.
+check_method_identifier <- function(wkt, method) {
+  if (!length(method) || !grepl('ID["EPSG"', method[3], fixed = TRUE)) return(invisible(NULL))
+  found <- lapply(c(sprintf('METHOD["%s"', method[2]), paste0('METHOD["x"', method[3])), function(text) {
+    other <- tryCatch(suppressWarnings(st_crs(sub(method[1], text, wkt, fixed = TRUE))), error = function(e) NA)
+    if (is.na(other)) NULL else projection_parameters(other)[["proj"]]
+  })
+  if (!is.null(found[[1]]) && !is.null(found[[2]]) && found[[1]] != found[[2]]) {
+    stop(sprintf(paste0('The METHOD of this CRS is contradictory: the name "%s" and its EPSG identifier mean different ',
+                        "projections (+proj=%s and +proj=%s in PROJ). Correct the definition."),
+                 method[2], found[[1]], found[[2]]))
+  }
+}
+
+# Tell whether PROJ gives the same coordinates for another latitude of origin.
+ignores_origin <- function(params, key) {
+  if (is.null(params[[key]])) return(TRUE)
+  lon <- as.numeric(if (!is.null(params[["lonc"]])) params[["lonc"]] else if (is.null(params[["lon_0"]])) 0 else params[["lon_0"]])
+  points <- cbind(lon + 5, seq(-80, 80, 20))
+  origin <- as.numeric(params[[key]])
+  results <- lapply(c(origin, origin - if (origin > 0) 1 else -1), function(value) {
+    params[[key]] <- format(value, digits = 15, scientific = FALSE, trim = TRUE)
+    text <- paste0("+", names(params), ifelse(nzchar(params), paste0("=", params), ""), collapse = " ")
+    tryCatch(suppressWarnings(sf_project("+proj=longlat +ellps=WGS84", text, points, keep = TRUE, warn = FALSE)),
+             error = function(e) NULL)
+  })
+  if (any(vapply(results, is.null, logical(1)))) return(FALSE)
+  valid <- rowSums(!is.finite(cbind(results[[1]], results[[2]]))) == 0
+  any(valid) && all(abs(results[[1]] - results[[2]])[valid, ] < 1e-3)
+}
+
+# The lowest and highest latitude of these conics and the latitude of the cone apex. Their radius
+# contains tan(latitude - central parallel), so it is infinite 90 degrees away and continues on
+# the opposite side of the map. PROJ does not report this.
+conic_latitude_limits <- function(params) {
+  first <- as.numeric(params[["lat_1"]])
+  second <- if (params[["proj"]] == "ccon") first else as.numeric(params[["lat_2"]])
+  center <- (first + second) / 2
+  apex <- sign(center) * 90
+  if (params[["proj"]] == "murd2") {
+    # The radius is zero before the pole.
+    apex <- center + atan(sqrt(cos((second - first) / 2 * pi / 180)) / tan(center * pi / 180)) * 180 / pi
+  }
+  list(low = max(-90, center - 90), high = min(90, center + 90), apex = apex)
+}
+
+# Reject grid lines that PROJ would silently place far away or on the opposite side.
+check_grid_latitudes <- function(crs, south, north) {
+  params <- projection_parameters(crs)
+  if (!isTRUE(params[["proj"]] %in% c("murd2", "pconic", "ccon"))) return(invisible(NULL))
+  limits <- conic_latitude_limits(params)
+  tolerance <- 1e-10 * 180 / pi  # PROJ treats closer latitudes as equal.
+  if (limits$apex > 0) {
+    valid <- south > limits$low + tolerance && north <= limits$apex + tolerance
+    usable <- sprintf("%.12g < latitude <= %.12g", limits$low, floor(limits$apex * 1e4) / 1e4)
+  } else {
+    valid <- south >= limits$apex - tolerance && north < limits$high - tolerance
+    usable <- sprintf("%.12g <= latitude < %.12g", ceiling(limits$apex * 1e4) / 1e4, limits$high)
+  }
+  if (!valid) {
+    stop(sprintf(paste0(
+      "The grid from latitude %.12g to %.12g is outside the usable latitudes of +proj=%s: %s. ",
+      "PROJ would place lines far away or on the opposite side of the map without an error, ",
+      "so -skipf and -p cannot skip them. Restrict the latitudes with -e. ",
+      "With --raster, a smaller -g can also help."), south, north, params[["proj"]], usable))
+  }
+}
+
+# What QGIS can ignore because it takes the CRS for a registered one. QGIS compares the WKT parameters
+# only. It does not see options that WKT keeps as a PROJ string, and it also accepts another prime meridian.
+ignored_by_qgis <- function(crs) {
+  node <- projected_crs_node(crs$wkt)
+  if (is.null(node)) return(character(0))
+  embedded <- own_proj_string(crs)
+  tokens <- if (is.null(embedded)) character(0) else strsplit(trimws(gsub("\\s*=\\s*", "=", embedded)), "\\s+")[[1]]
+  found <- sub("^\\+*", "+", grep("^\\+*(?:R_\\w+(?:=.*)?|over)$", tokens, perl = TRUE, value = TRUE))
+  base <- extract_wkt_node(node$text, "(?:BASEGEOGCRS|BASEGEODCRS)")
+  if (!is.null(base) && is.null(extract_last_authority_from_text(node$text)) && is.null(extract_last_authority_from_text(base))) {
+    meridian <- regmatches(base, regexec('PRIMEM\\["(?:[^"]|"")*",\\s*([-+0-9.eE]+)', base, perl = TRUE))[[1]][2]
+    if (isTRUE(as.numeric(meridian) != 0)) found <- c(found, "+pm")
+  }
+  found
+}
+
+warn_about_qgis <- function(crs) {
+  ignored <- ignored_by_qgis(crs)
+  if (!length(ignored)) return(invisible(NULL))
+  advice <- c(
+    if (any(startsWith(ignored, "+R_"))) "If a fixed radius suits your data, use +R=<metres> instead of the sphere option.",
+    if ("+over" %in% ignored) "Without longitudes beyond 180 degrees from the central meridian, +over is not needed.",
+    if ("+pm" %in% ignored) "If one exists, use a CRS code with this prime meridian.")
+  message("WARNING: QGIS can mistake this CRS for a registered one, such as EPSG:4087, and ignore ",
+          paste(ignored, collapse = " "), ". It then shows the grid in the wrong place, kilometres or even a whole map ",
+          "width away. The saved CRS is correct. Check that QGIS does not show a registered code as the layer CRS. ",
+          paste(advice, collapse = " "))
+}
+
+# PROJ rejects some definitions only when it converts, so a dry run must try it too.
+# Some projections show only a small area, so the centre and the requested extent are tried too.
+check_transformation <- function(crs_geo, crs, extent = NULL) {
+  params <- projection_parameters(crs)
+  lon <- as.numeric(c(params[["lon_0"]], params[["lonc"]], get_projection_center_lat_lon(crs)$lon, 0)[1])
+  lat <- if (is.null(params[["lat_0"]])) 0 else as.numeric(params[["lat_0"]])
+  points <- rbind(cbind(lon + 5, seq(-80, 80, 20)), c(lon, lat))
+  if (!is.null(extent)) {
+    points <- rbind(points, as.matrix(expand.grid(seq(extent[1], extent[3], length.out = 5),
+                                                  seq(extent[2], extent[4], length.out = 5))))
+  }
+  xy <- tryCatch(suppressWarnings(grid_project(crs_geo, crs, points)), error = conditionMessage)
+  if (is.character(xy) || !any(rowSums(!is.finite(xy)) == 0)) {
+    stop("PROJ cannot convert to this CRS. Check its projection and parameters, including ",
+         "--lat-orig/--lat-sp/--lat-sp2. PROJ reported: ",
+         if (is.character(xy)) xy else "no usable operation")
+  }
+}
+
+# Remove the identifiers of the outermost CRS, not those of its parts.
+remove_own_ids <- function(wkt) {
+  unquoted <- mask_wkt_text(wkt)
+  ids <- gregexpr(",\\s*ID\\[(?:[^\\[\\]]|\\[[^\\[\\]]*\\])*\\]", unquoted, perl = TRUE)[[1]]
+  for (i in rev(which(ids > 0))) {
+    before <- strsplit(substr(unquoted, 1, ids[i] - 1), "")[[1]]
+    if (sum(before == "[") - sum(before == "]") == 1) {
+      wkt <- paste0(substr(wkt, 1, ids[i] - 1), substring(wkt, ids[i] + attr(ids, "match.length")[i]))
+    }
+  }
+  wkt
+}
+
+# Point the axes of a polar projection away from the other pole. The axis along the central meridian
+# moves to the opposite meridian, and the other one stays.
+flip_pole_axes <- function(wkt) {
+  angles <- wkt_angle_parameters(wkt)
+  i <- which(startsWith(angles$name, "Longitude of "))
+  center <- if (length(i)) angles$value[i[1]] * angles$degrees_per_unit[i[1]] else 0
+  pat <- '\\b(north|south),\\s*MERIDIAN\\[([-+0-9.eE]+),\\s*(ANGLEUNIT\\["[^"]+",\\s*([-+0-9.eE]+))'
+  hits <- gregexpr(pat, wkt, perl = TRUE)
+  regmatches(wkt, hits) <- lapply(regmatches(wkt, hits), function(axes) vapply(axes, function(axis) {
+    part <- regmatches(axis, regexec(pat, axis, perl = TRUE))[[1]]
+    scale <- as.numeric(part[5]) * 180 / pi
+    meridian <- as.numeric(part[3]) * scale
+    if (abs((meridian - center + 90) %% 180 - 90) < 45) meridian <- meridian + 180
+    meridian <- 180 - (180 - meridian) %% 360
+    sprintf("%s,MERIDIAN[%.12g,%s", if (part[2] == "north") "south" else "north", meridian / scale, part[4])
+  }, character(1)))
+  wkt
+}
+
+# Remove what identifies or describes the registered CRS before a latitude changed. Other software
+# can prefer the identifier or the name to the parameters. The base CRS keeps its own.
+customize_wkt <- function(wkt, flipped) {
+  node <- projected_crs_node(wkt)
+  method <- regmatches(node$conversion, regexec('METHOD\\["((?:[^"]|"")*)"', node$conversion, perl = TRUE))[[1]][2]
+  text <- sub(paste0("^PROJCRS\\[", WKT_TEXT), "", node$text, perl = TRUE)
+  text <- paste0('PROJCRS["Custom ', method, '"', text)
+  text <- sub(paste0("\\bCONVERSION\\[", WKT_TEXT), 'CONVERSION["Custom"', text, perl = TRUE)
+  nested <- paste0('(?:[^\\]\\["]|', WKT_TEXT, ')')
+  text <- gsub(sprintf(",\\s*USAGE\\[(?:%s|\\[%s*\\])*\\]", nested, nested), "", text, perl = TRUE)
+  if (flipped) text <- flip_pole_axes(text)
+  wkt <- paste0(substr(wkt, 1, node$start - 1), remove_own_ids(text), substring(wkt, node$end + 1))
+  wkt <- sub(paste0("^COMPOUNDCRS\\[", WKT_TEXT), 'COMPOUNDCRS["Custom"', wkt, perl = TRUE)
+  remove_own_ids(wkt)
+}
+
+override_projection_latitude_parameters <- function(crs_obj, lat_orig = NULL, lat_sp = NULL, lat_sp2 = NULL) {
+  requested <- Filter(Negate(is.null), list(lat_orig = lat_orig, lat_sp = lat_sp, lat_sp2 = lat_sp2))
+  if (!length(requested)) return(list(crs = crs_obj, applied = list()))
 
   wkt <- crs_obj$wkt
   if (is.null(wkt) || is.na(wkt) || !nzchar(wkt)) {
     stop('Target CRS has no WKT; cannot apply projection parameter overrides.')
   }
-
-  if (!is.null(lat_orig)) {
-    if (grepl('METHOD["Polar Stereographic (variant A)"', wkt, fixed = TRUE) && abs(lat_orig) != 90) {
-      stop("--lat-orig must be -90 or 90 for Polar Stereographic (variant A).")
-    }
-    equatorial <- c("Mercator (variant A)", "Mercator (Spherical)", "Popular Visualisation Pseudo Mercator")
-    if (lat_orig != 0 && any(vapply(sprintf('METHOD["%s"', equatorial), grepl, logical(1), x = wkt, fixed = TRUE))) {
-      stop("--lat-orig must be 0 for this Mercator projection.")
-    }
+  # PROJ reads this remark instead of the WKT parameters, so changing them has no effect.
+  embedded <- own_proj_string(crs_obj)
+  if (!is.null(embedded)) {
+    stop("--lat-orig/--lat-sp/--lat-sp2 have no effect on this CRS, because PROJ uses the PROJ string stored in it: ",
+         embedded, "\nPass that string to -srs with the latitude you need, and remove these options.")
   }
 
-  available <- names(extract_wkt_parameters(wkt))
+  original <- projection_latitudes(wkt)
   applied <- list()
-
-  specs <- list(
-    list(
-      key = 'lat_orig',
-      value = lat_orig,
-      candidates = c(
-        'Latitude of false origin',
-        'Latitude of natural origin',
-        'Latitude of origin',
-        'Latitude of true origin',
-        'Latitude of center',
-        'Latitude of projection centre',
-        'Latitude of projection center'
-      )
-    ),
-    list(
-      key = 'lat_sp',
-      value = lat_sp,
-      candidates = c(
-        'Latitude of 1st standard parallel',
-        'Latitude of standard parallel',
-        'Standard parallel 1'
-      )
-    ),
-    list(
-      key = 'lat_sp2',
-      value = lat_sp2,
-      candidates = c(
-        'Latitude of 2nd standard parallel',
-        'Standard parallel 2'
-      )
-    )
-  )
-
-  out_wkt <- wkt
-  for (spec in specs) {
-    if (is.null(spec$value)) next
-
-    hit <- replace_wkt_parameter_value(out_wkt, spec$candidates, spec$value)
+  for (key in names(requested)) {
+    hit <- replace_wkt_parameter_value(wkt, LATITUDE_PARAMETERS[[key]], requested[[key]])
     if (is.null(hit$matched)) {
+      available <- names(extract_wkt_parameters(wkt))
       stop(sprintf(
         'Requested --%s override, but the target CRS does not expose a compatible parameter. Available WKT parameter names: %s',
-        gsub('_', '-', spec$key),
+        gsub('_', '-', key),
         if (length(available)) paste(available, collapse = ', ') else 'none'
       ))
     }
-    out_wkt <- hit$wkt
-    applied[[spec$key]] <- hit$matched
+    wkt <- hit$wkt
+    applied[[key]] <- hit$matched
+  }
+  # PROJ would use 0 degrees for a latitude that the definition lacks.
+  missing <- is.na(original)
+  if (isTRUE(projection_parameters(crs_obj)[["proj"]] %in% c("lcc", "aea", "eqdc")) && any(missing) && !all(missing[-1])) {
+    names <- c("Latitude of false origin", "Latitude of 1st standard parallel", "Latitude of 2nd standard parallel")
+    stop(sprintf("The CRS definition lacks %s. Add it before using --lat-orig/--lat-sp/--lat-sp2.",
+                 paste(names[missing], collapse = " and ")))
   }
 
-  crs <- st_crs(out_wkt)
+  # GDAL replaces a definition that keeps the name or identifier of a registered CRS.
+  flipped <- !is.null(lat_orig) && abs(original[[1]]) == 90 && lat_orig == -original[[1]]
+  crs <- st_crs(customize_wkt(wkt, flipped))
   saved <- wkt_angle_parameters(crs$wkt)
-  for (spec in specs) {
-    if (is.null(spec$value)) next
-    i <- which(saved$name %in% spec$candidates)
+  for (key in names(requested)) {
+    value <- requested[[key]]
+    i <- which(saved$name %in% LATITUDE_PARAMETERS[[key]])
     if (length(i) != 1L ||
-        abs(saved$value[i] * saved$degrees_per_unit[i] - spec$value) > abs(spec$value) * 1e-14) {
-      stop(sprintf("Could not verify a unique --%s value of %s in the CRS.", gsub("_", "-", spec$key), spec$value))
+        abs(saved$value[i] * saved$degrees_per_unit[i] - value) > abs(value) * 1e-14) {
+      stop(sprintf("Could not verify a unique --%s value of %s in the CRS.", gsub("_", "-", key), value))
     }
   }
+  check_projection(crs, crs_obj)
   list(crs = crs, applied = applied)
 }
 
@@ -1224,21 +1557,13 @@ check_meters_units <- function(crs_obj, projected) {
 
 # Tell whether PROJ uses this projection, except for the regular spherical method.
 is_equidistant_cylindrical <- function(crs) {
-  wkt <- crs$wkt
-  quoted <- gregexpr('(?:"[^"]*")+', wkt, perl = TRUE)
-  unquoted <- wkt
-  regmatches(unquoted, quoted) <- lapply(regmatches(wkt, quoted), function(s) strrep("x", nchar(s)))
-  start <- regexpr('(?s)\\bCONVERSION\\[.*?\\](?=,\\s*CS\\[|\\],\\s*DERIVINGCONVERSION\\[)', unquoted, perl = TRUE)
-  if (start < 0) return(FALSE)
-  after <- start + attr(start, "match.length")
-  conversion <- substr(wkt, start, after - 1)
-  # PROJ uses a PROJ string in the remark of this projected CRS instead of the method.
-  # Read up to its closing bracket, because other CRSs can have such a remark too.
-  brackets <- strsplit(substring(unquoted, after), "")[[1]]
-  end <- match(-1, cumsum((brackets == "[") - (brackets == "]")))
-  own <- substr(wkt, after, after + end - 1)
-  projection <- regmatches(own, regexpr(
-    '\\bREMARK\\["PROJ CRS string:(?:[^"]*?\\s)?\\+?proj\\s*=\\s*\\K[^"\\s]+', own, perl = TRUE))
+  node <- projected_crs_node(crs$wkt)
+  if (is.null(node)) return(FALSE)
+  conversion <- node$conversion
+  embedded <- own_proj_string(crs)
+  projection <- if (!is.null(embedded)) {
+    regmatches(embedded, regexpr("(?:^|\\s)\\+?proj\\s*=\\s*\\K\\S+", embedded, perl = TRUE))
+  }
   if (length(projection)) return(projection == "eqc")
   # The regular forms of the method and of its spherical variant (1029, formerly 9823)
   regular <- function(name, codes) {
@@ -2113,6 +2438,17 @@ project_grid_lines <- function(grid, target, cylinder = NULL, seam = NULL) {
   grid
 }
 
+# The PROJ string that -srs gives, directly or in a file, or NULL.
+read_proj_string <- function(text) {
+  if (isTRUE(suppressWarnings(file.exists(text))) && !dir.exists(text)) {
+    text <- paste(readLines(text, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+  }
+  text <- sub("^\ufeff", "", text)
+  # Not WKT or PROJJSON
+  if (!grepl("^\\s*(?:\\w+\\s*[\\[(]|\\{)", text, perl = TRUE) &&
+      grepl("(?:^|\\s)\\+?(?:proj|init)\\s*=", text, perl = TRUE)) text
+}
+
 main <- function() {
 opts <- parse_args(args)
 
@@ -2146,6 +2482,12 @@ if (!is.null(opts[["raster"]])) {
 }
 if (!identical(out_info$format, "ply") && (is.null(proj_crs) || !nzchar(trimws(proj_crs)))) {
   stop("-s/-srs/--srs is required for 2D output unless using --raster. Specify a CRS code, PROJ/WKT string, or .wkt/.prj file (e.g. -srs IAU_2015:30100 for Moon).")
+}
+if (!identical(out_info$format, "ply") && any(c("lat-orig", "lat-sp", "lat-sp2") %in% names(opts)) &&
+    !is.null(read_proj_string(proj_crs))) {
+  stop(paste("--lat-orig/--lat-sp/--lat-sp2 cannot be combined with a PROJ string in -srs.",
+             "Set the latitude in the string instead (e.g. +lat_0, +lat_ts, +lat_1 or +lat_2),",
+             "or use the code itself instead of +init (e.g. -srs EPSG:4087)."))
 }
 is_parquet <- out_info$format == "geoparquet"
 if (is_parquet && (!requireNamespace("arrow", quietly = TRUE) || packageVersion("arrow") < "21.0.0" ||
@@ -2266,6 +2608,10 @@ if (isTRUE(crs_proj$IsGeographic)) {
                  crs_proj$units_gdal))
   }
 }
+if (projected) {
+  check_proj_string(crs_proj, proj_crs)
+  check_projection(crs_proj)
+}
 if (projected && !is_meters) check_equidistant_cylindrical(crs_proj)
 if (projected && !is_meters && !identical(crs_geo$units_gdal, "degree")) {
   # Grid samples use degrees. Change only the geographic axes, not the prime meridian.
@@ -2284,16 +2630,21 @@ if (!is.null(frame)) {
 if ((!is.null(lat_orig) || !is.null(lat_sp) || !is.null(lat_sp2)) && !projected) {
   stop("--lat-orig/--lat-sp/--lat-sp2 require a projected target CRS.")
 }
-use_wkt2 <- needs_wkt2_for_spherical_method(crs_proj)
 applied_overrides <- list()
 if (projected && (!is.null(lat_orig) || !is.null(lat_sp) || !is.null(lat_sp2))) {
   ov <- override_projection_latitude_parameters(crs_proj, lat_orig = lat_orig, lat_sp = lat_sp, lat_sp2 = lat_sp2)
   crs_proj <- ov$crs
   applied_overrides <- ov$applied
-  if (!out_info$is_gpkg || use_wkt2) {
-    # A modified projection no longer has the original authority code.
-    crs_proj <- st_crs(sub(',\\s*ID\\[[^]]+\\](?=\\s*\\]\\s*$)', '', crs_proj$wkt, perl = TRUE))
-  }
+}
+if (projected && crs_proj$InvFlattening != 0) {
+  grid_type <- if (startsWith(crs_geo$wkt, "GEODCRS[")) "planetocentric" else "geodetic (planetographic)"
+  grid_note <- if (is_meters) "Grid and -e use metres." else sprintf("Grid and -e use %s latitudes.", grid_type)
+  cat(sprintf("[INFO] Ellipsoidal base CRS. %s PROJ uses geodetic latitudes for the origin and standard parallels.\n", grid_note))
+}
+warn_about_qgis(crs_proj)
+if (projected && !is_meters) {
+  check_transformation(crs_geo, crs_proj, c(lon_min, lat_min, lon_max, lat_max))
+  check_grid_latitudes(crs_proj, lat_min, lat_max)
 }
 qview <- isTRUE(get_optional(opts, "qview", FALSE))
 if (is_meters) {
@@ -2319,6 +2670,12 @@ if (!isTRUE(opts[["dry-run"]])) confirm_output_size(
 )
 term_width <- terminal_width()
 center <- if (projected) get_projection_center_lat_lon(crs_proj) else list(lat = NULL, lon = NULL)
+# PROJ's origin is geodetic. The point and its label use the grid's latitude type.
+if (!is.null(center$lat) && abs(center$lat) > 0 && abs(center$lat) < 90 &&
+    startsWith(crs_geo$wkt, "GEODCRS[") && crs_geo$InvFlattening != 0) {
+  ratio <- 1 - 1 / crs_geo$InvFlattening
+  center$lat <- atan(ratio^2 * tan(center$lat * pi / 180)) * 180 / pi
+}
 if (projected && is.null(center$lon)) center$lon <- 0
 if (projected && is.null(center$lat) && length(method) && grepl("Pseudo[ -]Mercator|Mercator [(]variant A", method)) center$lat <- 0
 if (is.null(center$lat) && length(method) && grepl("Polar Stereographic", method, fixed = TRUE)) {
@@ -2363,10 +2720,8 @@ output <- if (is_parquet) paste0(staged, ".gpkg") else staged
 finish_output <- function() {
   if (!is_gpkg) {
     fix_spatialite_crs_wkt(output, crs_proj$wkt)
-  } else if (out_info$is_gpkg && use_wkt2) {
-    fix_gpkg_crs_wkt(output, crs_proj$wkt)
-  } else if (out_info$is_gpkg && length(applied_overrides) > 0L) {
-    cat("WARN: CRS parameter overrides were applied; skip gpkg_spatial_ref_sys.definition_12_063 update.\n")
+  } else if (out_info$is_gpkg && (length(applied_overrides) > 0L || needs_wkt2(crs_proj))) {
+    fix_gpkg_crs_wkt(output, crs_proj$wkt, local_id = TRUE)
   } else if (out_info$is_gpkg) {
     fix_gpkg_crs_wkt(output, proj_crs)
   }

@@ -143,8 +143,8 @@ regenerate it.
 
 CRSs on a sphere, such as `IAU_2015:49910`, and `-u meters` grids work with
 earlier versions. Degree grids from PROJ strings that derive a sphere from an
-ellipsoid, such as `+proj=eqc +ellps=WGS84 +R_A`, also require PROJ 9.8.0. In R,
-these strings have a
+ellipsoid, such as `+proj=eqc +ellps=WGS84 +R_A`, also require PROJ 9.8.0. In R
+v2.4.1 and earlier, these strings also have a
 [separate GeoPackage issue](projected-crs.md#sphere-options-in-r-geopackages)
 that updating PROJ does not fix.
 

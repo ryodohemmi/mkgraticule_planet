@@ -29,7 +29,7 @@ For a feature and default-value comparison, see [Python and R](implementation-co
 | `-s`, `-srs`, `--srs` | none | ✓ | Target CRS as an IAU/EPSG code, PROJ/WKT string, or `.wkt`/`.prj` file. Required for 2D output unless using a raster or kernel. |
 | `-raster`, `--raster PATH` | none | ✓ | [Use the raster CRS and round its bounds outward to the grid](usage.md#raster-grids). Exclusive with `-srs`, `-e`, projection overrides, mesh and kernel inputs. |
 | `-rtol`, `--raster-tolerance FRACTION` | `0.001` | ✓ | With `--raster`, keep a bound on a grid line it passes by at most this fraction of the grid spacing (`0` to `1`) and half a pixel. With `0`, only the allowance for numerical errors remains. See [Raster grids](usage.md#raster-grids). |
-| `-e`, `--extent ulx uly lrx lry` | `-180 90 180 -90` | ✓ | Extent in degrees (`xmin ymax xmax ymin`). With `-u meters`, specify projected metres or use `--raster`. |
+| `-e`, `--extent ulx uly lrx lry` | `-180 90 180 -90` | ✓ | Extent in degrees (`xmin ymax xmax ymin`). Use the grid's latitude type, [planetocentric or planetographic](projected-crs.md#planetocentric-latitudes). With `-u meters`, specify projected metres or use `--raster`. |
 | `-g`, `--grid xstep ystep` | `5 5` (`-u meters`: `5000 5000`) | ✓ | Grid size in degrees (metres with `-u meters`). |
 | `-r`, `--res xres yres` | `0.1 0.1` (`-u meters`: `100 100`) | ✓ | Sampling spacing used to polygonize lines, in degrees (metres with `-u meters`). Recommended range: see [Output size check](#output-size-check). |
 | `-m`, `--major xmajor ymajor` | none | ✓ | Major interval; must be a natural-number multiple of the grid step. Sets `grid_type` to `major`/`minor`. |
@@ -40,9 +40,9 @@ For a feature and default-value comparison, see [Python and R](implementation-co
 
 | Option | Default | R | Description |
 | ------ | ------- | - | ----------- |
-| `-lo`, `--lat-orig` | none | ✓ | Override latitude of origin / false origin / natural origin (degrees). |
-| `-ls`, `--lat-sp` | none | ✓ | Override the (1st) standard parallel (degrees). |
-| `-ls2`, `--lat-sp2` | none | ✓ | Override the 2nd standard parallel (degrees). |
+| `-lo`, `--lat-orig` | none | ✓ | Override latitude of origin / false origin / natural origin (degrees). Exclusive with a PROJ string in `-srs`. |
+| `-ls`, `--lat-sp` | none | ✓ | Override the (1st) standard parallel (degrees). Exclusive with a PROJ string in `-srs`. |
+| `-ls2`, `--lat-sp2` | none | ✓ | Override the 2nd standard parallel (degrees). Exclusive with a PROJ string in `-srs`. |
 | `-skipf`, `--skipfailures` | off | ✓ | Skip features that fail reprojection. |
 | `-p`, `--partial-reprojection` | off | ✓ | Allow partial reprojection near projection-domain limits. |
 
@@ -54,20 +54,108 @@ corresponding WKT parameter. For example, `-srs EPSG:27572 -lo 45` sets a
 45° origin, recorded as 50 grads. The projection must define the requested
 parameter. Use `-ls` for a single standard parallel.
 
+For ellipsoidal projections, PROJ interprets the origin (`-lo`) and standard
+parallels (`-ls`, `-ls2`) as **geodetic (planetographic) latitudes**. If your
+grid uses planetocentric latitudes, use those for the degree extent (`-e`)
+and convert them to geodetic latitudes before setting these three options.
+See the [Mars example](projected-crs.md#planetocentric-latitudes).
+
+Use these options when `-srs` is a CRS code or a WKT definition. If `-srs` is a
+PROJ string or a file that contains one, set the latitude in the string instead,
+such as `-srs "+proj=laea +lat_0=45 +R=1737400"`. From v2.5.0, combining the two
+stops with an error. This includes `+init=`; use the code itself, such as
+`-srs EPSG:4087`. A projected CRS in WKT or PROJJSON that stores a PROJ string,
+such as one with `+R_V`, `+over` or `+lon_wrap`, is also rejected because PROJ
+reads that string instead of the changed parameter. WKT2 stores it in the
+`REMARK` of the projected CRS. Remarks of other CRSs, such as the vertical CRS
+of a compound CRS, do not matter.
+
+The output CRS is a custom CRS: from v2.5.0, its name starts with `Custom` and it
+has no code of the original projected CRS. The base geographic CRS keeps its code.
+
+From v2.5.0, a latitude that the projection cannot use also stops with an error
+that shows the allowed values, which are listed below. The check uses the
+projection that PROJ reads from the definition, so the spelling of the method
+name does not matter.
+
 | Projection | Supported latitude overrides |
 | --- | --- |
 | Lambert azimuthal equal area, transverse Mercator | `-lo` for the latitude of origin |
-| Albers equal area, Lambert conformal conic (2SP) | `-lo` for the false origin, `-ls` and `-ls2` for the two standard parallels |
-| Polar stereographic (variant A) | `-lo` must be −90 or 90 |
-| Polar stereographic (variant B) | `-ls` for the standard parallel |
+| Albers equal area, equidistant conic | `-lo` for the origin, `-ls` and `-ls2` for the two standard parallels, which must not be opposite (such as −30 and 30) |
+| Lambert conformal conic (2SP) | As above, but `-ls` and `-ls2` must be between −90 and 90 (exclusive), and `-lo` must not be the pole opposite the cone |
+| Lambert conformal conic (1SP), Laborde oblique Mercator | `-lo` between −90 and 90 (exclusive), except 0 |
+| Hotine oblique Mercator, Colombia Urban | `-lo` between −90 and 90 (exclusive) |
+| Krovak | `-lo` above −90 |
+| Bonne | `-lo`, except 0 |
+| Equidistant cylindrical, Lambert cylindrical equal area | `-ls` between −90 and 90 (exclusive) |
+| Polar stereographic (variant A) | `-lo` must be −90 or 90. The other sign moves the projection to the other pole |
+| Polar stereographic (variant B) | `-ls` for the standard parallel, in the same hemisphere as the CRS and not 0 |
 | Mercator (variant A), Mercator (Spherical), Popular Visualisation Pseudo Mercator | `-lo` must be 0 |
-| Mercator (variant B) | `-ls` for the standard parallel |
+| Mercator (variant B) | `-ls` between −90 and 90 (exclusive) |
+| New Zealand Map Grid, Transverse Mercator Zoned Grid System | None; the projection fixes its latitude of origin (−41 and 0) |
 
 For other projections, check the target WKT2 definition for the latitude of
 origin or projection center (`-lo`) and the first or second standard parallel
 (`-ls`, `-ls2`). The CLI rejects missing parameters, invalid fixed origins,
 geographic CRSs and combinations with `--raster`. For example, use
 `-srs EPSG:3031 -ls -75` to set the Antarctic standard parallel to 75°S.
+
+### Latitudes in the CRS definition
+
+From v2.5.0, Python and R also check the definition given by `-srs` or
+`--raster`, including in `--dry-run`. They stop with an error in these cases:
+
+- The standard parallel of `eqc`, `cea` or `wag3` is ±90, which collapses the grid
+  into a line.
+- The latitude of origin has no effect in PROJ, such as `+lat_0=30` with
+  `+proj=merc` or `+proj=moll`.
+- The latitude of origin of a Lambert conformal conic projection is the pole
+  opposite the cone.
+- The latitude of origin of the Colombia Urban projection is ±90.
+- PROJ would read a PROJ string as another projection. With `+proj=stere`, this happens
+  if `+lat_0` and `+lat_ts` have opposite signs at a pole, or if `+lat_ts` is given for
+  an origin that is not a pole. `+proj=lcc +lat_1=30` also needs `+lat_0`, or PROJ adds
+  a second standard parallel at 0°. `+proj=omerc +gamma=...` also needs `+alpha`.
+- A PROJ string combines `+geoc` with a datum shift (`+towgs84`, `+nadgrids`) or with
+  options such as `+R_A`, `+over` and `+lon_wrap`. PROJ drops `+geoc` or cannot convert.
+- The name and the EPSG identifier of a WKT `METHOD` mean different projections.
+- PROJ rejects the definition or has no operation for its method (degree grids only).
+
+Angles in a PROJ string can also have the other forms that PROJ reads, such as `30N`,
+`30d30` or `0.5r`.
+
+### Usable latitudes of some conic projections
+
+From v2.5.0, Python and R stop with an error if a degree grid in `murd2`, `pconic`
+or `ccon` leaves the usable latitudes. PROJ gives no error there, but returns huge
+coordinates or the opposite side of the map. `-skipf` and `-p` therefore cannot skip
+these lines. Restrict the latitudes with `-e`. The default extent from −90 to 90
+always leaves the usable range. Grids with `-u meters` are not affected.
+
+The central parallel is the mean of `+lat_1` and `+lat_2`, or `+lat_1` for `ccon`.
+
+| Projection | Usable latitudes with a northern central parallel | Example |
+| --- | --- | --- |
+| `pconic`, `ccon` | More than 90° south of the central parallel is unusable, and so is exactly 90° | `+lat_1=30 +lat_2=60`: −45 < latitude ≤ 90 |
+| `murd2` | As above, and not beyond the apex of the cone just before the pole | `+lat_1=30 +lat_2=60`: −45 < latitude ≤ 89.5034 |
+
+With a southern central parallel, the limits are mirrored. Coordinates just inside
+the limit follow the projection formula but can be very large.
+
+### Other limits of PROJ
+
+These cases do not stop with an error:
+
+- `rouss` is an approximation that gets worse with distance from its origin, without
+  a clear limit. With `+lat_0=45`, it differed from `+proj=stere` by about 5 m at 1°
+  and 490 m at 10°. Near a pole the coordinates are meaningless. Use `+proj=stere`.
+- `lcca` is also an approximation. It differed from `+proj=lcc` by about 90 m at 10°
+  with `+lat_0=30`, and from `+proj=stere` by about 2.8 km at 10° with `+lat_0=90`.
+- PROJ 9.9 cannot convert correctly **from** `lcca` with a southern `+lat_0`, `ccon`
+  with a southern `+lat_1`, or `imw_p` with a standard parallel at or near 90°N. The
+  grid coordinates follow the projection, but software that converts the grid to
+  another CRS can show it in the wrong place or not at all. For `lcca`, use
+  `+proj=lcc` instead.
 
 ## Output size check
 

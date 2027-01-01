@@ -32,6 +32,43 @@ class V2Tests(unittest.TestCase):
                                 b"BODY401_RADII = ( 3d0, 2, 1 )\r\n"
                                 b"X = (10 @1972-JAN-1)\r\nx = 'Can''t //'\r\n")
 
+    def test_crs_checks_api(self):
+        # The API has no command line to correct, so callers must be able to catch these
+        # errors, and a rejected CRS must not replace their file.
+        output = self.directory / "grid.gpkg"
+        output.write_bytes(b"original")
+        definition = self.directory / "moon.prj"
+        definition.write_text("+proj=laea +lat_0=30 +R=1737400\n", encoding="utf-8")
+        polar = self.directory / "polar.prj"
+        polar.write_text("+proj=stere +lat_0=90 +lat_ts=-70 +R=1737400\n", encoding="utf-8")
+        options = dict(grid=(10, 10), res=(5, 5), extent=(0, 70, 20, 50))
+        for srs, override, error, message in (
+            ("+proj=laea +lat_0=30 +R=1737400", dict(lat_orig=45), ValueError, "PROJ string"),
+            (definition, dict(lat_orig=45), ValueError, "PROJ string"),
+            ("IAU_2015:30110", dict(lat_sp=90), RuntimeError, "Allowed: -90 < --lat-sp < 90"),
+            ("+proj=eqc +lat_ts=90 +R=1737400", {}, RuntimeError, "Allowed: -90 < [+]lat_ts < 90"),
+            (polar, {}, RuntimeError, "[+]lat_0=90 becomes [+]lat_0=-90"),
+        ):
+            for dry_run in (False, True):
+                with self.subTest(srs=srs, dry_run=dry_run):
+                    with self.assertRaisesRegex(error, message):
+                        mkgraticule(output, srs=srs, dry_run=dry_run, **override, **options)
+                    self.assertEqual(output.read_bytes(), b"original")
+        with self.assertRaisesRegex(RuntimeError, "-45 < latitude <= 90"):
+            mkgraticule(output, srs="+proj=pconic +lat_1=30 +lat_2=60 +R=1737400", dry_run=True,
+                        **{**options, "extent": (0, 70, 20, -50)})
+        for dry_run in (True, False):
+            # Callers get the QGIS warning in the result, because the API prints nothing.
+            result = mkgraticule(output, srs="+proj=merc +ellps=WGS84 +over", dry_run=dry_run, **options)
+            self.assertEqual(sum("QGIS can" in text and "ignore +over" in text for text in result.warnings), 1)
+        mkgraticule(output, srs="IAU_2015:30180", lat_orig=60, **options)
+        ds = ogr.Open(str(output))
+        layer = ds.GetLayer(0)
+        # The new origin is at 60 degrees north, and the CRS is no longer the registered one.
+        parallel = next(feature for feature in layer if feature["lat"] == 60)
+        self.assertAlmostEqual(parallel.GetGeometryRef().GetY(0), 0, places=4)
+        self.assertIsNone(layer.GetSpatialRef().GetAuthorityCode(None))
+
     def test_raster_api(self):
         raster = self.directory / "rotated.tif"
         ds = gdal.GetDriverByName("GTiff").Create(str(raster), 10, 10, 1)
