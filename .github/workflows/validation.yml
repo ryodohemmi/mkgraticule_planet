@@ -4,11 +4,21 @@ on:
     paths-ignore:
       - 'CHANGELOG.md'
       - 'CITATION.cff'
+      - 'docs/*.md'
+      - 'docs/*.png'
+      - '.readthedocs.yaml'
+      - 'mkdocs.yml'
+      - 'docs/requirements.txt'
   push:
     branches: [main]
     paths-ignore:
       - 'CHANGELOG.md'
       - 'CITATION.cff'
+      - 'docs/*.md'
+      - 'docs/*.png'
+      - '.readthedocs.yaml'
+      - 'mkdocs.yml'
+      - 'docs/requirements.txt'
   workflow_dispatch:
 
 permissions:
