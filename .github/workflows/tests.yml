@@ -7,11 +7,19 @@ on:
       - 'CHANGELOG.md'
       - 'CITATION.cff'
       - 'docs/*.md'
+      - 'docs/*.png'
+      - '.readthedocs.yaml'
+      - 'mkdocs.yml'
+      - 'docs/requirements.txt'
   pull_request:
     paths-ignore:
       - 'CHANGELOG.md'
       - 'CITATION.cff'
       - 'docs/*.md'
+      - 'docs/*.png'
+      - '.readthedocs.yaml'
+      - 'mkdocs.yml'
+      - 'docs/requirements.txt'
   schedule:
     # Mondays at 12:17 JST (03:17 UTC), away from the busy start of the hour.
     - cron: '17 3 * * 1'
