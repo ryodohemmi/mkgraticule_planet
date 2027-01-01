@@ -14,7 +14,9 @@ By default, `-g`, `-r`, `-m` and `-e` are in degrees. With `-u meters` (default:
 - `-m` works as in degree mode: lines at multiples of the major interval get `grid_type = major`, the others `minor`. The major interval must be a natural-number multiple of the grid step.
 - Output fields are `x`, `y` and `grid_type` (see [Output fields](output-fields.md)); the latitude/longitude label fields are not written, and no companion point layer is created.
 - Not available for PLY output. `-nde` (and, in Python, `-skipf` and `-p`) have no effect because nothing is reprojected.
-- `-lo`, `-ls` and `-ls2` still apply to the output CRS.
+- `-lo`, `-ls` and `-ls2` still apply to the output CRS. Supply them in degrees.
+  For ellipsoidal projections, PROJ uses [geodetic (planetographic) latitudes](projected-crs.md#planetocentric-latitudes)
+  for these parameters, even when the base CRS uses planetocentric latitudes.
 
 ## Examples
 

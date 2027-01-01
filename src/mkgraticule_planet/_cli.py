@@ -401,6 +401,7 @@ def get_args(argv=None):
         default=[-180, 90, 180, -90],
         action=_StoreGiven,
         help="Set a spatial extent of the output file in degrees.\
+            \nUse planetocentric latitudes for a planetocentric grid and geodetic latitudes for a planetographic grid.\
             \nWith -u meters, specify projected metres or use --raster.",
     )
     parser.add_argument(
@@ -462,6 +463,7 @@ def get_args(argv=None):
         type=float,
         default=None,
         help="Overwrite latitude of origin / false origin / natural origin in the target projected CRS (degrees).\
+            \nOn ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\
             \nUse with a CRS code or WKT. Not allowed with a PROJ string or a file that contains one: set +lat_0 there instead.\
             \nThe output CRS becomes a custom CRS without the original code.\
             \nIf the CRS cannot use the value, the error shows the allowed values.",
@@ -473,6 +475,7 @@ def get_args(argv=None):
         default=None,
         help="Overwrite standard parallel in the target projected CRS.\
             \nFor 2SP projections, this overwrites the 1st standard parallel (degrees).\
+            \nOn ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\
             \nNot allowed with a PROJ string: set +lat_ts or +lat_1 in the string instead.",
     )
     parser.add_argument(
@@ -481,6 +484,7 @@ def get_args(argv=None):
         type=float,
         default=None,
         help="Overwrite the 2nd standard parallel in the target projected CRS (degrees).\
+            \nOn ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\
             \nNot allowed with a PROJ string: set +lat_2 in the string instead.",
     )
 
@@ -3453,6 +3457,15 @@ def _run(args, outfile):
             lat_sp2=args.lat_sp2,
         )
 
+    t_srs_geog = _grid_geographic_crs(t_srs_i) if args.units == "degrees" else None
+    if t_srs_i.IsProjected() and t_srs_i.GetInvFlattening() != 0:
+        grid_note = "Grid and -e use metres."
+        if t_srs_geog is not None:
+            grid_type = "planetocentric" if _has_planetocentric_latitudes(t_srs_geog) else "geodetic (planetographic)"
+            grid_note = f"Grid and -e use {grid_type} latitudes."
+        _emit(f"[INFO] Ellipsoidal base CRS. {grid_note} "
+              "PROJ uses geodetic latitudes for the origin (-lo) and standard parallels (-ls, -ls2).")
+
     if fmt_key == "geoparquet":
         args.parquet_crs = t_srs_i
     _warn_about_qgis(t_srs_i)
@@ -3476,8 +3489,6 @@ def _run(args, outfile):
         if proj_type is None:
             proj_type = "Unknown projection"
 
-    # Geographic base CRS used to generate the graticule
-    t_srs_geog = _grid_geographic_crs(t_srs_i)
     west_positive = any(t_srs_geog.GetAxisOrientation(None, i) == osr.OAO_West for i in range(2))
 
     center_lat, center_lon = (None, None)

@@ -31,6 +31,7 @@ Except for the changed extent and the two rows with a choice, the replacements g
 
 ### Added
 
+- For projected CRSs on an ellipsoid, Python and R now print which latitude type the grid and `-e` use, and that PROJ uses geodetic latitudes for `-lo`, `-ls` and `-ls2`. In the Python API, set `verbose=True` to see it. See [Planetocentric latitudes](docs/projected-crs.md#planetocentric-latitudes).
 - Python and R now warn when QGIS can mistake the output CRS for a registered one and show the grid in the wrong place. This concerns projected CRSs with `+R_A` and similar sphere options, `+over`, or `+pm` without a CRS code. The saved CRS is correct. The warning also appears with `--dry-run`, and the Python API returns it in `warnings`. See [CRSs that QGIS can mistake for registered ones](docs/projected-crs.md#crss-that-qgis-can-mistake-for-registered-ones).
 
 ### Fixed

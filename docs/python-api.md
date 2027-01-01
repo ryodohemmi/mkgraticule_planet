@@ -26,6 +26,11 @@ mkgraticule(outfile, *, srs=None, raster=None, raster_tolerance=0.001,
             metadata=False, dry_run=False, yes=False, qview=False, verbose=False)
 ~~~
 
+For ellipsoidal projections, PROJ interprets `lat_orig`, `lat_sp` and `lat_sp2`
+as geodetic (planetographic) latitudes in degrees. On a planetocentric grid,
+the degree `extent` and grid labels still use planetocentric latitudes.
+See the [Mars example](projected-crs.md#planetocentric-latitudes).
+
 For a [raster grid](usage.md#raster-grids), use
 `mkgraticule("moon.gpkg", raster=Path("moon.tif"), grid=(1, 1))`.
 The raster supplies the CRS and outer pixel bounds. Omit `srs` and `extent`.

@@ -2321,6 +2321,21 @@ class SharedCLI:
                 self.assertAlmostEqual(center["lat"], expected, places=8)
                 ds = None
 
+    def test_latitude_type_message(self):
+        # -lo and -e can use different latitude types on the same ellipsoid.
+        output = self.work / "grid.gpkg"
+        for crs, expected in (("IAU_2015:49982", "planetocentric"), ("EPSG:3035", "geodetic"),
+                              ("IAU_2015:30180", None), ("IAU_2015:49902", None)):
+            with self.subTest(crs=crs):
+                log = self.run_cli("-srs", crs, "-e", 0, 50, 10, 30, "--dry-run", output)
+                notes = [line for line in log.splitlines() if line.startswith("[INFO] Ellipsoidal base CRS.")]
+                self.assertEqual(len(notes), int(expected is not None))
+                if expected:
+                    self.assertIn("Grid and -e use " + expected, notes[0])
+                    self.assertIn("PROJ uses geodetic latitudes", notes[0])
+        log = self.run_cli("-srs", "IAU_2015:49982", "-u", "meters", "-e", 0, 10000, 10000, 0, "--dry-run", output)
+        self.assertIn("Grid and -e use metres.", log)
+
     def test_planetocentric_latitude_reaches_the_ground(self):
         # A parallel must be at its planetocentric latitude when other software reads the saved CRS.
         formats = ["gpkg", "sqlite"]

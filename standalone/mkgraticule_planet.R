@@ -56,6 +56,7 @@ usage <- function(status = 0) {
     "  -e, --extent ulx uly lrx lry\n",
     "      Set a spatial extent of the output file\n",
     "      Maps to: lon-min lat-max lon-max lat-min\n",
+    "      Use planetocentric latitudes for a planetocentric grid and geodetic latitudes for a planetographic grid.\n",
     "      Requires ulx < lrx and uly > lry.\n",
     "      Default: -180 90 180 -90 (global)\n",
     "      With -u meters, specify projected metres or use --raster.\n",
@@ -99,15 +100,18 @@ usage <- function(status = 0) {
     "      If not set, defaults to 'grid' (points layer: 'point').\n",
     "  -lo, --lat-orig VALUE\n",
     "      Overwrite latitude of origin / false origin / natural origin in the target projected CRS (degrees).\n",
+    "      On ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\n",
     "      Use with a CRS code or WKT. Not allowed with a PROJ string or a file that contains one: set +lat_0 there instead.\n",
     "      The output CRS becomes a custom CRS without the original code.\n",
     "      If the CRS cannot use the value, the error shows the allowed values.\n",
     "  -ls, --lat-sp VALUE\n",
     "      Overwrite standard parallel in the target projected CRS.\n",
     "      For 2SP projections, this overwrites the 1st standard parallel (degrees).\n",
+    "      On ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\n",
     "      Not allowed with a PROJ string: set +lat_ts or +lat_1 in the string instead.\n",
     "  -ls2, --lat-sp2 VALUE\n",
     "      Overwrite the 2nd standard parallel in the target projected CRS (degrees).\n",
+    "      On ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\n",
     "      Not allowed with a PROJ string: set +lat_2 in the string instead.\n",
     "PLY options (requires Rvcg only when generating PLY):\n",
     "  -mesh, --input-mesh FILE       Input OBJ/mesh shape model (required for PLY).\n",
@@ -2631,6 +2635,12 @@ if (projected && (!is.null(lat_orig) || !is.null(lat_sp) || !is.null(lat_sp2))) 
   ov <- override_projection_latitude_parameters(crs_proj, lat_orig = lat_orig, lat_sp = lat_sp, lat_sp2 = lat_sp2)
   crs_proj <- ov$crs
   applied_overrides <- ov$applied
+}
+if (projected && crs_proj$InvFlattening != 0) {
+  grid_type <- if (startsWith(crs_geo$wkt, "GEODCRS[")) "planetocentric" else "geodetic (planetographic)"
+  grid_note <- if (is_meters) "Grid and -e use metres." else sprintf("Grid and -e use %s latitudes.", grid_type)
+  cat(sprintf(paste("[INFO] Ellipsoidal base CRS. %s PROJ uses geodetic latitudes",
+                    "for the origin (-lo) and standard parallels (-ls, -ls2).\n"), grid_note))
 }
 warn_about_qgis(crs_proj)
 if (projected && !is_meters) {

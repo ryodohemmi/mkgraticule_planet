@@ -29,7 +29,7 @@ For a feature and default-value comparison, see [Python and R](implementation-co
 | `-s`, `-srs`, `--srs` | none | ✓ | Target CRS as an IAU/EPSG code, PROJ/WKT string, or `.wkt`/`.prj` file. Required for 2D output unless using a raster or kernel. |
 | `-raster`, `--raster PATH` | none | ✓ | [Use the raster CRS and round its bounds outward to the grid](usage.md#raster-grids). Exclusive with `-srs`, `-e`, projection overrides, mesh and kernel inputs. |
 | `-rtol`, `--raster-tolerance FRACTION` | `0.001` | ✓ | With `--raster`, keep a bound on a grid line it passes by at most this fraction of the grid spacing (`0` to `1`) and half a pixel. With `0`, only the allowance for numerical errors remains. See [Raster grids](usage.md#raster-grids). |
-| `-e`, `--extent ulx uly lrx lry` | `-180 90 180 -90` | ✓ | Extent in degrees (`xmin ymax xmax ymin`). With `-u meters`, specify projected metres or use `--raster`. |
+| `-e`, `--extent ulx uly lrx lry` | `-180 90 180 -90` | ✓ | Extent in degrees (`xmin ymax xmax ymin`). Use the grid's latitude type, [planetocentric or planetographic](projected-crs.md#planetocentric-latitudes). With `-u meters`, specify projected metres or use `--raster`. |
 | `-g`, `--grid xstep ystep` | `5 5` (`-u meters`: `5000 5000`) | ✓ | Grid size in degrees (metres with `-u meters`). |
 | `-r`, `--res xres yres` | `0.1 0.1` (`-u meters`: `100 100`) | ✓ | Sampling spacing used to polygonize lines, in degrees (metres with `-u meters`). Recommended range: see [Output size check](#output-size-check). |
 | `-m`, `--major xmajor ymajor` | none | ✓ | Major interval; must be a natural-number multiple of the grid step. Sets `grid_type` to `major`/`minor`. |
@@ -53,6 +53,12 @@ Use these options with a projected target CRS. Values are in degrees from
 corresponding WKT parameter. For example, `-srs EPSG:27572 -lo 45` sets a
 45° origin, recorded as 50 grads. The projection must define the requested
 parameter. Use `-ls` for a single standard parallel.
+
+For ellipsoidal projections, PROJ interprets the origin (`-lo`) and standard
+parallels (`-ls`, `-ls2`) as **geodetic (planetographic) latitudes**. If your
+grid uses planetocentric latitudes, use those for the degree extent (`-e`)
+and convert them to geodetic latitudes before setting these three options.
+See the [Mars example](projected-crs.md#planetocentric-latitudes).
 
 Use these options when `-srs` is a CRS code or a WKT definition. If `-srs` is a
 PROJ string or a file that contains one, set the latitude in the string instead,

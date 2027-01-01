@@ -130,8 +130,26 @@ What you can do:
     as a sphere are not affected.
 
 In a CRS with planetocentric latitudes, such as `IAU_2015:49912` or a PROJ string with
-`+geoc`, the labels and `-e` use planetocentric latitudes. The latitude of origin in the
-CRS and `-lo` are geodetic. The projection center of `IAU_2015:49982`, with its origin at
+`+geoc`, the grid labels and the degree extent (`-e`) use planetocentric latitudes.
+For these ellipsoidal projections, PROJ interprets the latitude of origin (`-lo`)
+and the standard parallels (`-ls`, `-ls2`) as **geodetic (planetographic) latitudes**,
+even when the input coordinates use planetocentric latitudes. On a sphere the two
+latitude types coincide.
+
+For a projected CRS with an ellipsoidal base, the CLI reports the latitude
+conventions for the grid and the projection parameters, including on a dry run.
+In the Python API, set `verbose=True` to see this message.
+
+For example, on Mars, `-srs IAU_2015:49977 -lo 40 -ls 30 -ls2 60` gives the
+following positions on a planetocentric grid.
+
+| Projection parameter | Geodetic latitude supplied to PROJ | Planetocentric latitude on the grid |
+| --- | ---: | ---: |
+| Origin (`-lo`) | 40°N | 39.667°N |
+| First standard parallel (`-ls`) | 30°N | 29.708°N |
+| Second standard parallel (`-ls2`) | 60°N | 59.706°N |
+
+The projection center of `IAU_2015:49982`, with its origin at
 40°, is therefore labelled 39.667°. In v2.4.1 and earlier, Python and R placed this center
 point about 20 km off, while the grid lines were correct.
 
