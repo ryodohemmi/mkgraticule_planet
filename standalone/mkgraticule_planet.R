@@ -100,18 +100,18 @@ usage <- function(status = 0) {
     "      If not set, defaults to 'grid' (points layer: 'point').\n",
     "  -lo, --lat-orig VALUE\n",
     "      Overwrite latitude of origin / false origin / natural origin in the target projected CRS (degrees).\n",
-    "      On ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\n",
+    "      On ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\n",
     "      Use with a CRS code or WKT. Not allowed with a PROJ string or a file that contains one: set +lat_0 there instead.\n",
     "      The output CRS becomes a custom CRS without the original code.\n",
     "      If the CRS cannot use the value, the error shows the allowed values.\n",
     "  -ls, --lat-sp VALUE\n",
     "      Overwrite standard parallel in the target projected CRS.\n",
     "      For 2SP projections, this overwrites the 1st standard parallel (degrees).\n",
-    "      On ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\n",
+    "      On ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\n",
     "      Not allowed with a PROJ string: set +lat_ts or +lat_1 in the string instead.\n",
     "  -ls2, --lat-sp2 VALUE\n",
     "      Overwrite the 2nd standard parallel in the target projected CRS (degrees).\n",
-    "      On ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\n",
+    "      On ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\n",
     "      Not allowed with a PROJ string: set +lat_2 in the string instead.\n",
     "PLY options (requires Rvcg only when generating PLY):\n",
     "  -mesh, --input-mesh FILE       Input OBJ/mesh shape model (required for PLY).\n",
@@ -2639,8 +2639,7 @@ if (projected && (!is.null(lat_orig) || !is.null(lat_sp) || !is.null(lat_sp2))) 
 if (projected && crs_proj$InvFlattening != 0) {
   grid_type <- if (startsWith(crs_geo$wkt, "GEODCRS[")) "planetocentric" else "geodetic (planetographic)"
   grid_note <- if (is_meters) "Grid and -e use metres." else sprintf("Grid and -e use %s latitudes.", grid_type)
-  cat(sprintf(paste("[INFO] Ellipsoidal base CRS. %s PROJ uses geodetic latitudes",
-                    "for the origin (-lo) and standard parallels (-ls, -ls2).\n"), grid_note))
+  cat(sprintf("[INFO] Ellipsoidal base CRS. %s PROJ uses geodetic latitudes for the origin and standard parallels.\n", grid_note))
 }
 warn_about_qgis(crs_proj)
 if (projected && !is_meters) {

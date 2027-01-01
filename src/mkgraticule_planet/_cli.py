@@ -463,7 +463,7 @@ def get_args(argv=None):
         type=float,
         default=None,
         help="Overwrite latitude of origin / false origin / natural origin in the target projected CRS (degrees).\
-            \nOn ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\
+            \nOn ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\
             \nUse with a CRS code or WKT. Not allowed with a PROJ string or a file that contains one: set +lat_0 there instead.\
             \nThe output CRS becomes a custom CRS without the original code.\
             \nIf the CRS cannot use the value, the error shows the allowed values.",
@@ -475,7 +475,7 @@ def get_args(argv=None):
         default=None,
         help="Overwrite standard parallel in the target projected CRS.\
             \nFor 2SP projections, this overwrites the 1st standard parallel (degrees).\
-            \nOn ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\
+            \nOn ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\
             \nNot allowed with a PROJ string: set +lat_ts or +lat_1 in the string instead.",
     )
     parser.add_argument(
@@ -484,7 +484,7 @@ def get_args(argv=None):
         type=float,
         default=None,
         help="Overwrite the 2nd standard parallel in the target projected CRS (degrees).\
-            \nOn ellipsoids, use geodetic (planetographic) latitude, even for a planetocentric grid.\
+            \nOn ellipsoids, PROJ uses geodetic (planetographic) latitude here, even for planetocentric grids.\
             \nNot allowed with a PROJ string: set +lat_2 in the string instead.",
     )
 
@@ -3464,7 +3464,7 @@ def _run(args, outfile):
             grid_type = "planetocentric" if _has_planetocentric_latitudes(t_srs_geog) else "geodetic (planetographic)"
             grid_note = f"Grid and -e use {grid_type} latitudes."
         _emit(f"[INFO] Ellipsoidal base CRS. {grid_note} "
-              "PROJ uses geodetic latitudes for the origin (-lo) and standard parallels (-ls, -ls2).")
+              "PROJ uses geodetic latitudes for the origin and standard parallels.")
 
     if fmt_key == "geoparquet":
         args.parquet_crs = t_srs_i
