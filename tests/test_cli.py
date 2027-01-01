@@ -1290,8 +1290,8 @@ class SharedCLI:
 
     def test_sphere_derived_from_ellipsoid(self):
         # The sphere setting changes positions by kilometres, so the saved CRS
-        # must keep it. The R script loses it in GeoPackage, a documented limitation.
-        formats = ["sqlite"] if isinstance(self, RStandalone) else ["sqlite", "gpkg"]
+        # must keep it.
+        formats = ["sqlite", "gpkg"]
         if importlib.util.find_spec("pyarrow"):
             formats.append("parquet")
         options = ("-g", 30, 30, "-r", 10, 10, "-e", 0, 60, 60, 0)
@@ -1481,7 +1481,7 @@ class SharedCLI:
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
             record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
-            self.assertEqual(record["version"], "2.4.1")
+            self.assertEqual(record["version"], "2.5.0")
             self.assertIn("Moon", record["crs_wkt"])
             self.assertEqual(record["format"], "gpkg")
             self.assertEqual(record["layer"], "grid")
@@ -1810,8 +1810,8 @@ class SharedCLI:
         self.run_cli("-srs", "IAU_2015:30180", "-lo", 60, "-g", 10, 10, "-r", 5, 5,
                      "-e", 0, 80, 20, 60, path)
         saved, line = self.read_parallel(path, 60)
-        self.assertEqual(saved.GetAuthorityName(None), "IAU")
-        self.assertEqual(saved.GetAuthorityCode(None), "30180")
+        self.assertIsNone(saved.GetAuthorityName(None))
+        self.assertIsNone(saved.GetAuthorityCode(None))
         self.assertEqual(saved.GetInvFlattening(), 0)
         self.assertEqual(saved.GetNormProjParm("latitude_of_center"), 60)
         self.assertAlmostEqual(line.GetY(0), 0, delta=1e-5)
@@ -1925,6 +1925,564 @@ class SharedCLI:
         for key, angle in (("+lat_0", 10), ("+lat_1", 27), ("+lat_2", 60)):
             self.assertAlmostEqual(float(proj[key]), angle)
 
+    def definition(self, name, text):
+        path = self.work / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def changed(self, code, **changes):
+        """WKT2 of a CRS with other values for some parameters, or without them if None."""
+        wkt = self.wkt2(code)
+        for name, value in changes.items():
+            name = name.replace("_", " ")
+            pattern = rf'PARAMETER\["{name}",([^,]+)((?:,(?:\w+)\[[^\[\]]*\])*)\],'
+            wkt, count = re.subn(pattern, lambda m: "" if value is None else f'PARAMETER["{name}",{value}{m[2]}],', wkt)
+            self.assertEqual(count, 1, name)
+        return wkt
+
+    def assert_saved_position(self, output, latitude, expected=None, delta=1e-3):
+        """Compare the grid with the saved CRS and with an independent result."""
+        saved, line = self.read_parallel(output, latitude)
+        base = saved.CloneGeogCS()
+        base.SetAngularUnits("degree", math.pi / 180)
+        for srs in (saved, base):
+            srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        xy = osr.CoordinateTransformation(base, saved).TransformPoint(self.first_longitude(output, latitude), latitude)
+        for got, want in zip(line.GetPoint_2D(0), xy):
+            self.assertAlmostEqual(got, want, delta=delta)
+        for got, want in zip(line.GetPoint_2D(0), expected or ()):
+            self.assertAlmostEqual(got, want, delta=delta)
+        return saved
+
+    @staticmethod
+    def first_longitude(output, latitude):
+        return -71 if latitude == 7 else 10
+
+    def test_saved_crs_keeps_proj_string_options(self):
+        # WKT1 cannot hold these options. Without them the saved CRS put the grid up to
+        # 40,075 km away, because GeoPackage files from R had only WKT1.
+        radius = 6378137
+        authalic = self.definition("authalic.wkt", self.wkt2("+proj=eqc +ellps=WGS84 +R_A").replace("+R_A", "R_A"))
+        self.assertIn(" R_A", authalic.read_text(encoding="utf-8"))
+        formats = ["gpkg", "sqlite"]
+        if importlib.util.find_spec("pyarrow"):
+            formats.append("parquet")
+        for crs, expected in (
+            ("+proj=eqc +lon_0=-175 +ellps=WGS84 +over",
+             (radius * math.radians(185), self.meridian_arc(6378137, 298.257223563, 50))),
+            (authalic, (6371007.1809 * math.radians(10), 6371007.1809 * math.radians(50))),
+        ):
+            for ext in formats:
+                with self.subTest(crs=crs, ext=ext):
+                    output = self.work / f"options.{ext}"
+                    self.run_cli("-srs", crs, "-g", 10, 10, "-r", 5, 5, "-e", 10, 60, 20, 50, "-y", output)
+                    self.assert_saved_position(output, 50, expected)
+        # A raster passes its CRS on in the same way.
+        raster = self.tile((20600000, 100000, 0, 6500000, 0, -100000), 10, 10, "+proj=eqc +lon_0=-175 +ellps=WGS84 +over")
+        output = self.work / "raster.gpkg"
+        self.run_cli("--raster", raster, "-g", 10, 10, "-r", 5, 5, output)
+        saved = self.read_parallel(output, 50)[0]
+        self.assertIn("+over", saved.ExportToProj4())
+
+    def test_grid_uses_base_crs_of_projection(self):
+        # R read another CRS of the definition, split the ellipsoid name at its comma
+        # or took a prime meridian in grads for degrees. Each moved the grid.
+        radius = 6378388 * (1 - 1 / 297) ** (1 / 3)
+        sphere = (radius * math.radians(-71), radius * math.radians(7))
+        # With a datum shift, PROJ converts positions through geocentric coordinates, and
+        # the geodetic latitude becomes a geocentric one on the sphere. The shift itself
+        # must not move the grid, because its lines follow the datum of this CRS.
+        geocentric = (sphere[0], radius * math.atan((1 - 1 / 297) ** 2 * math.tan(math.radians(7))))
+        for crs, latitude, expected in (
+            ("+proj=eqc +ellps=intl +towgs84=-87,-98,-121 +R_V", 7, geocentric),
+            ("+proj=eqc +ellps=intl +R_V", 7, sphere),
+            ("+proj=eqc +ellps=intl +towgs84=-87,-98,-121 +over", 7,
+             (6378388 * math.radians(-71), self.meridian_arc(6378388, 297, 7))),
+            (self.bound_wkt(self.wkt2("+proj=eqc +ellps=intl"), "EPSG:4326"), 7,
+             (6378388 * math.radians(-71), self.meridian_arc(6378388, 297, 7))),
+            # Longitudes count from Paris, so the datum does not matter.
+            ("+proj=eqc +ellps=WGS84 +pm=paris", 50,
+             (6378137 * math.radians(10), self.meridian_arc(6378137, 298.257223563, 50))),
+        ):
+            with self.subTest(crs=crs):
+                output = self.work / "base.gpkg"
+                extent = (-71, 8, -70, 7) if latitude == 7 else (10, 51, 11, 50)
+                self.run_cli("-srs", crs, "-g", 1, 1, "-r", 0.5, 0.5, "-e", *extent, "-y", output)
+                line = self.read_parallel(output, latitude)[1]
+                for got, want in zip(line.GetPoint_2D(0), expected):
+                    self.assertAlmostEqual(got, want, delta=1e-3)
+                if "paris" not in crs:
+                    self.assert_saved_position(output, latitude)
+
+    def test_projection_rejects_unusable_definition(self):
+        # PROJ collapses, ignores or misplaces these without an error.
+        eqc, mercator = self.wkt2("EPSG:4087"), 'METHOD["Mercator (variant B)"'
+        method = 'METHOD["Equidistant Cylindrical"'
+        self.assertIn(method, eqc)
+        antarctic = self.wkt2("EPSG:3031").replace("Polar Stereographic (variant B)", "polar stereographic (variant b)")
+        new_zealand = self.wkt2("EPSG:27200").replace("New Zealand Map Grid", "new zealand map grid")
+        # GDAL would replace a changed definition that keeps a registered name or identifier.
+        origin = {code: self.changed(f"EPSG:{code}", Latitude_of_natural_origin=30).replace('PROJCRS["WGS 84', 'PROJCRS["x')
+                  .replace(f'ID["EPSG",{code}]', 'ID["X",1]') for code in (3857, 3395)}
+        one, two = "Latitude_of_1st_standard_parallel", "Latitude_of_2nd_standard_parallel"
+        sp_range, lo_range = "Allowed: -90 < --lat-sp < 90", "Allowed: -90 < --lat-orig < 90"
+        opposite = "--lat-sp and --lat-sp2 that are not opposite"
+        cases = {
+            # The definition itself
+            ("+proj=eqc +lat_ts=90 +ellps=WGS84",): "Allowed: -90 < +lat_ts < 90",
+            ("+proj=eqc +lat_ts=90 +ellps=WGS84 +over",): "Allowed: -90 < +lat_ts < 90",
+            ("+proj=cea +lat_ts=-90 +ellps=WGS84",): "Allowed: -90 < +lat_ts < 90",
+            ("+proj=merc +lat_0=30 +ellps=WGS84",): "PROJ ignores",
+            ("+proj=moll +lat_0=30 +ellps=WGS84",): "PROJ ignores",
+            ("+proj=lcc +lat_1=20 +lat_2=60 +lat_0=-90 +ellps=WGS84",): "Allowed: -90 < +lat_0 <= 90",
+            (origin[3857],): "PROJ ignores",
+            (origin[3395],): "PROJ cannot convert",
+            (eqc.replace(method, mercator),): "different projections",
+            ("+proj=murd2 +lat_1=30 +lat_2=60 +lat_0=-45 +ellps=WGS84",): "Allowed: -45 < +lat_0",
+            ("+proj=murd2 +lat_1=-30 +lat_2=-60 +lat_0=46 +ellps=WGS84",): "Allowed: +lat_0 < 45",
+            ("+proj=pconic +lat_1=30 +lat_2=60 +lat_0=-45 +ellps=WGS84",): "Allowed: -45 < +lat_0",
+            ("EPSG:2985",): "PROJ cannot convert",
+            # PROJ would use the pole of the standard parallel, not the one in the string.
+            ("+proj=stere +lat_0=90 +lat_ts=-70 +ellps=WGS84",): "+lat_0=90 becomes +lat_0=-90",
+            ("+proj=stere +lat_0=-90 +lat_ts=70 +ellps=WGS84",): "+lat_0=-90 becomes +lat_0=90",
+            ("+proj=stere +lat_0=90N +lat_ts=70S +ellps=WGS84",): "+lat_0=90N becomes +lat_0=-90",
+            ("+proj=stere +lat_0=90 +lat_ts=-70 +ellps=WGS84 +over",): "+lat_0=90 becomes +lat_0=-90",
+            (str(self.definition("stere.prj", "+proj=stere +lat_0=90 +lat_ts=-70 +ellps=WGS84\n")),):
+                "+lat_0=90 becomes +lat_0=-90",
+            ("+proj=stere +lat_0=45 +lat_ts=70 +ellps=WGS84",): "ignores +lat_ts=70",
+            ("+proj=stere +lat_ts=70 +ellps=WGS84",): "ignores +lat_ts=70",
+            # PROJ alone reads this as one standard parallel, but as a CRS it has a second one at 0 degrees.
+            ("+proj=lcc +lat_1=30 +ellps=WGS84",): "adds +lat_2=0",
+            ("+proj=omerc +lat_0=20 +lonc=3 +gamma=10 +ellps=WGS84",): "adds +alpha=0",
+            # PROJ also reads angles such as 30N, so the limits apply to them too.
+            ("+proj=merc +lat_0=30N +ellps=WGS84",): "PROJ ignores",
+            ("+proj=moll +lat_0=30d30 +ellps=WGS84",): "PROJ ignores",
+            ("+proj=moll +lat_0=0.5r +ellps=WGS84",): "PROJ ignores",
+            ("+proj=merc +lat_0=abc +ellps=WGS84",): "cannot read the angle +lat_0=abc",
+            ("+proj=eqc +lat_ts=90S +ellps=WGS84 +over",): "Allowed: -90 < +lat_ts < 90",
+            ("+proj=pconic +lat_1=30N +lat_2=60N +lat_0=45S +ellps=WGS84",): "Allowed: -45 < +lat_0",
+            # PROJ drops +geoc from the first two without an error and cannot convert the others.
+            ("+proj=eqc +ellps=WGS84 +geoc +R_A",): "planetocentric",
+            ("+proj=eqc +datum=WGS84 +geoc +R_A",): "planetocentric",
+            ("+proj=eqc +datum=WGS84 +geoc +over",): "planetocentric",
+            ("+proj=eqc +ellps=WGS84 +geoc +lon_wrap=180",): "planetocentric",
+            ("+proj=eqc +datum=WGS84 +geoc +nadgrids=@null",): "planetocentric",
+            # Each projection with its limits
+            ("EPSG:4087", "-ls", 90): sp_range,
+            ("EPSG:6933", "-ls", -90): sp_range,
+            ("EPSG:3388", "-ls", 90): sp_range,
+            ("EPSG:3031", "-ls", 75): "Allowed: -90 <= --lat-sp < 0",
+            ("EPSG:3031", "-ls", 0): "Allowed: -90 <= --lat-sp < 0",
+            ("EPSG:3413", "-ls", -70): "Allowed: 0 < --lat-sp <= 90",
+            ("EPSG:5041", "-lo", 80): "Allowed: --lat-orig = -90 or 90",
+            ("EPSG:5041", "-lo", 89.999999999): "Allowed: --lat-orig = -90 or 90",
+            ("IAU_2015:30175", "-lo", -90): "Allowed: -90 < --lat-orig <= 90",
+            ("IAU_2015:30175", "-ls2", 90): "Allowed: -90 < --lat-sp, --lat-sp2 < 90",
+            ("IAU_2015:30175", "-ls", -60): opposite,
+            ("IAU_2015:30185", "-ls", -60): opposite,
+            ("EPSG:2062", "-lo", 0): lo_range + ", except 0",
+            ("EPSG:8441", "-lo", 0): lo_range + ", except 0",
+            ("EPSG:3078", "-lo", 90): lo_range,
+            ("EPSG:6244", "-lo", 90): lo_range,
+            ("EPSG:6244", "-lo", -90): lo_range,
+            ("EPSG:27200", "-lo", -40): "Allowed: --lat-orig = -41",
+            ("EPSG:3395", "-lo", 7): "Allowed: --lat-orig = 0",
+            # PROJ reads these method names as the same projections.
+            (eqc.replace(method, method.lower().replace("method", "METHOD")), "-ls", 90): sp_range,
+            (eqc.replace(method, 'METHOD["Renamed"'), "-ls", 90): sp_range,
+            (antarctic, "-ls", 75): "Allowed: -90 <= --lat-sp < 0",
+            (new_zealand, "-lo", -40): "Allowed: --lat-orig = -41",
+            # PROJ rounds the first value to 90 and rejects the others only when it converts.
+            ("EPSG:4087", "-ls", 89.9999999999): sp_range,
+            ("IAU_2015:30175", "-ls", -59.999999998): opposite,
+            ("EPSG:3078", "-lo", 89.99999999): "PROJ cannot convert",
+            # 100 grads are 90 degrees.
+            (self.wkt2("EPSG:4087").replace('standard parallel",0,ANGLEUNIT["degree",0.0174532925199433]',
+                                           'standard parallel",0,ANGLEUNIT["grad",0.0157079632679489]')
+             .replace('PROJCRS["WGS 84', 'PROJCRS["x').replace('ID["EPSG",4087]', 'ID["X",1]'), "-ls", 90): sp_range,
+            # A missing latitude would silently be 0.
+            (self.changed("EPSG:2154", **{two: None}), "-lo", 40): "lacks Latitude of 2nd standard parallel",
+            (self.changed("EPSG:2154", **{one: None}), "-lo", 40): "lacks Latitude of 1st standard parallel",
+            (self.changed("EPSG:2154", Latitude_of_false_origin=None), "-ls", 40): "lacks Latitude of false origin",
+            (self.changed("EPSG:3031", Latitude_of_standard_parallel=None), "-ls", -70): "compatible parameter",
+        }
+        for (case, message), log in zip(cases.items(), self.projection_errors(cases), strict=True):
+            with self.subTest(case=case):
+                self.assertIn(message, log)
+
+    def test_unusable_projection_preserves_output(self):
+        # A dry run must report the problem too, and a real run must not touch the file.
+        output = self.work / "grid.gpkg"
+        output.write_bytes(b"original")
+        degrees = ("-g", 1, 1, "-r", 0.5, 0.5, "-e", 10, 51, 11, 50)
+        for options, message in (
+            (("-srs", "+proj=eqc +lat_ts=90 +ellps=WGS84", *degrees), "Allowed: "),
+            (("-srs", "+proj=eqc +lat_ts=90 +ellps=WGS84", "-e", 0, 9000, 9000, 0, "-u", "meters"), "Allowed: "),
+            (("-srs", "EPSG:4087", "-ls", 90, *degrees), "Allowed: "),
+            (("-srs", "EPSG:2985", *degrees), "PROJ cannot convert"),
+            (("-srs", "+proj=stere +lat_0=90 +lat_ts=-70 +ellps=WGS84", *degrees), "+lat_0=90 becomes +lat_0=-90"),
+            (("-srs", "+proj=eqc +datum=WGS84 +geoc +over", *degrees), "planetocentric"),
+        ):
+            for extra in ((), ("--dry-run",)):
+                with self.subTest(options=options, extra=extra):
+                    self.assertIn(message, self.run_cli(*options, "-y", *extra, output, success=False))
+                    self.assertEqual(output.read_bytes(), b"original")
+
+    def test_projection_accepts_usable_definition(self):
+        # These checks must not stop definitions that work.
+        compound = self.compound_wkt(self.wkt2("+proj=eqc +ellps=WGS84"), vertical="+proj=longlat +ellps=WGS84 +over")
+        bound = self.bound_wkt(self.wkt2("+proj=eqc +ellps=intl"))
+        cases = [
+            ("+proj=eqc +lat_ts=30 +lat_0=10 +ellps=WGS84",), ("+proj=merc +lat_0=0 +ellps=WGS84",),
+            ("+proj=lcc +lat_1=-20 +lat_2=-60 +lat_0=-90 +ellps=WGS84",), ("+proj=stere +lat_0=90 +ellps=WGS84",),
+            ("+proj=laea +lat_0=30d30 +ellps=WGS84 +over",), ("+proj=moll +lat_0=0 +ellps=WGS84",),
+            ("+init=epsg:4087",), ("EPSG:27200",), ("EPSG:31300",), ("EPSG:3204",), ("IGNF:ATIGBONNE",), ("ESRI:54023",),
+            ("EPSG:27200", "-lo", -41), ("EPSG:32600", "-lo", 0), ("EPSG:6244", "-lo", 10), ("EPSG:3031", "-ls", -90),
+            ("IAU_2015:30175", "-lo", 90), ("EPSG:4087", "-ls", 89), ("IAU_2015:30180", "-lo", -90),
+            ("EPSG:5041", "-lo", -90), (compound, "-ls", 60), (bound, "-ls", 60), ("EPSG:4087+5773", "-ls", 60),
+            # A perspective view shows only a small area around its centre.
+            ("+proj=nsper +h=10000 +lat_0=50 +lon_0=10 +R=6371000",), ("+proj=nsper +h=10000 +lat_0=50N +lon_0=10W +R=6371000",),
+            ("+proj=pconic +lat_1=30d30 +lat_2=60 +R=1737400",), ("+proj=murd2 +lat_1=30N +lat_2=60N +ellps=WGS84",),
+            ("+proj=ccon +lat_1=0.5r +R=6371000",), ("+proj=moll +lat_0=0N +ellps=WGS84",),
+            ("+proj=stere +lat_0=90 +lat_ts=70 +ellps=WGS84",), ("+proj=stere +lat_0=90S +lat_ts=70S +ellps=WGS84 +over",),
+            ("+proj=stere +lat_0=90 +lat_ts=0 +ellps=WGS84",), ("+proj=stere +lat_0=0 +lat_ts=0 +ellps=WGS84",),
+            ("+proj=stere +lat_0=45 +ellps=WGS84",), ("+proj=lcc +lat_1=30 +lat_0=10 +ellps=WGS84",),
+            ("+proj=lcc +lat_1=30 +lat_0=30 +ellps=WGS84",), ("+init=epsg:3031 +lat_ts=-80",),
+            ("+proj=eqc +ellps=WGS84 +geoc",), ("IAU_2015:49912",), ("IAU_2015:49912", "-ls", 30),
+        ]
+        for case, log in zip(cases, self.projection_errors(cases), strict=True):
+            with self.subTest(case=case):
+                self.assertEqual(log, "")
+        output = self.work / "grid.gpkg"
+        # This view from a height of 10 km ends about 3 degrees from its centre.
+        height, radius = 10000, 6371000
+        self.run_cli("-srs", f"+proj=nsper +h={height} +lat_0=50 +lon_0=10 +R={radius}", "-g", 1, 1, "-r", 0.5, 0.5,
+                     "-e", 10, 51, 11, 50, "-y", output)
+        angle = math.radians(1)
+        y = height * radius * math.sin(angle) / (radius + height - radius * math.cos(angle))
+        for got, want in zip(self.read_parallel(output, 51)[1].GetPoint_2D(0), (0, y)):
+            self.assertAlmostEqual(got, want, delta=1e-3)
+        # A remark of another CRS says nothing about this projection, so the parallel applies.
+        ellipsoid = (6378137, 298.257223563)
+        x = self.parallel_radius(*ellipsoid, 60) * math.radians(10)
+        self.run_cli("-srs", compound, "-ls", 60, "-g", 10, 10, "-r", 5, 5, "-e", 10, 60, 20, 50, "-y", output)
+        line = self.read_parallel(output, 50)[1]
+        self.assertAlmostEqual(line.GetX(0), x, delta=1e-3)
+
+    @staticmethod
+    def parallel_radius(a, rf, latitude):
+        """Radius of a parallel, the x scale of an Equidistant Cylindrical CRS with that standard parallel."""
+        e2 = (2 - 1 / rf) / rf
+        phi = math.radians(latitude)
+        return a * math.cos(phi) / math.sqrt(1 - e2 * math.sin(phi) ** 2)
+
+    def test_projection_override_identifiers(self):
+        # A changed projection is no longer the registered CRS. Software that trusts the
+        # identifier or the name would use the original latitude or even the other pole.
+        formats = ["gpkg", "sqlite"]
+        if importlib.util.find_spec("pyarrow"):
+            formats.append("parquet")
+        def remark(code):
+            return f'{self.wkt2(code)[:-1]},REMARK["custom example"]]'
+
+        for code, crs, override, latitude, misleading, base in (
+            ("IAU_2015:30135", "IAU_2015:30135", ("-lo", 90), 50, "South Polar", "30100"),
+            ("EPSG:4087", "EPSG:4087", ("-ls", 60), 50, "World Equidistant", "4326"),
+            ("EPSG:5041", "EPSG:5041", ("-lo", -90), -60, "UPS North", "4326"),
+            # The identifier is not the last entry of these definitions.
+            ("IAU_2015:30135", remark("IAU_2015:30135"), ("-lo", 90), 50, "South Polar", "30100"),
+            ("EPSG:4087", self.compound_wkt(remark("EPSG:4087")), ("-ls", 60), 50, "World Equidistant", "4326"),
+        ):
+            for ext in formats:
+                with self.subTest(crs=crs, ext=ext):
+                    output = self.work / f"custom.{ext}"
+                    extent = (10, latitude + 10, 20, latitude)
+                    self.run_cli("-srs", crs, *override, "-g", 10, 10, "-r", 5, 5, "-e", *extent, "-y", output)
+                    saved = self.assert_saved_position(output, latitude)
+                    self.assertIsNone(saved.GetAuthorityCode(None))
+                    self.assertEqual(saved.GetAuthorityCode("GEOGCS"), base)
+                    texts = [saved.ExportToWkt(["FORMAT=WKT2_2019"])]
+                    if ext == "gpkg":
+                        with closing(sqlite3.connect(output)) as con:
+                            row = con.execute(
+                                "SELECT s.srs_id, srs_name, organization, organization_coordsys_id, definition, "
+                                "definition_12_063 FROM gpkg_spatial_ref_sys s "
+                                "JOIN gpkg_geometry_columns g ON s.srs_id = g.srs_id").fetchone()
+                        self.assertNotIn(str(row[0]), code)
+                        self.assertNotIn(row[2].upper(), ("EPSG", "IAU", "IAU_2015"))
+                        self.assertNotIn(str(row[3]), code)
+                        texts += [row[1], row[4], row[5]]
+                    for text in texts:
+                        self.assertNotIn(misleading, text)
+                        self.assertNotRegex(text, rf'(?:ID|AUTHORITY)\["(?:EPSG|IAU)","?{code.split(":")[1]}\b')
+        # Without an override the identifier stays.
+        output = self.work / "registered.gpkg"
+        self.run_cli("-srs", "EPSG:4087", "-g", 10, 10, "-r", 5, 5, "-e", 10, 60, 20, 50, output)
+        self.assertEqual(self.read_parallel(output, 50)[0].GetAuthorityCode(None), "4087")
+
+    def test_projection_override_pole_axes(self):
+        # Each axis names the meridian along which it leaves the pole, so the axes change with the pole.
+        for code, latitude in (("IAU_2015:30135", 90), ("EPSG:5041", -90), ("EPSG:5042", 90), ("EPSG:5482", 90)):
+            with self.subTest(code=code):
+                output = self.work / "axes.gpkg"
+                side = latitude // 90
+                extent = (10, 60, 20, 50) if side > 0 else (10, -50, 20, -60)
+                self.run_cli("-srs", code, "-lo", latitude, "-g", 10, 10, "-r", 5, 5, "-e", *extent, "-y", output)
+                saved = self.assert_saved_position(output, side * 50)
+                axes = re.findall(r"(north|south),MERIDIAN\[([-\d.]+)", saved.ExportToWkt(["FORMAT=WKT2_2019"]))
+                self.assertEqual([direction for direction, _ in axes], ["south" if side > 0 else "north"] * 2)
+                base = saved.CloneGeogCS()
+                base.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+                saved.SetAxisMappingStrategy(osr.OAMS_AUTHORITY_COMPLIANT)
+                transform = osr.CoordinateTransformation(base, saved)
+                pole = transform.TransformPoint(0, latitude)
+                for i, (_, meridian) in enumerate(axes):
+                    point = transform.TransformPoint(float(meridian), side * 89)
+                    self.assertGreater(point[i] - pole[i], 1000)
+                    self.assertAlmostEqual(point[1 - i], pole[1 - i], delta=1e-3)
+
+    def test_finds_options_that_qgis_can_ignore(self):
+        # QGIS 3.44 takes these CRSs for registered ones if the rest matches, and displaces the grid.
+        over, sphere = "+proj=merc +ellps=WGS84 +over", "+proj=eqc +lat_ts=30 +ellps=WGS84 +R_lat_a=40"
+        srs = osr.SpatialReference()
+        srs.SetFromUserInput(over)
+        plain = self.wkt2("+proj=eqc +ellps=WGS84")
+        named = plain.replace('PROJCRS["unknown"', 'PROJCRS["+proj=eqc +R_A +over"')
+        expected = {
+            over: "+over",
+            sphere: "+R_lat_a=40",
+            "+proj=eqc +ellps=WGS84 +R_A +over": "+R_A +over",
+            "+init=epsg:4087 +R_A": "+R_A",
+            self.wkt2(over): "+over",
+            self.wkt2(over).replace("+over", "over"): "+over",
+            srs.ExportToWkt(["FORMAT=WKT1_GDAL"]): "+over",
+            json.dumps(json.loads(srs.ExportToPROJJSON())): "+over",
+            str(self.definition("over.prj", over + "\n")): "+over",
+            self.compound_wkt(self.wkt2(over)): "+over",
+            self.bound_wkt(self.wkt2("+proj=eqc +ellps=intl +R_V")): "+R_V",
+            "+proj=merc +ellps=WGS84 +pm=paris": "+pm",
+            "+proj=merc +datum=WGS84 +pm=10 +lon_wrap=180": "+pm",
+            # These do not move the grid in QGIS or give it nothing to ignore.
+            "+proj=eqc +ellps=WGS84": "",
+            "+proj=eqc +ellps=WGS84 +lon_wrap=180": "",
+            "+proj=eqc +R=6371007.1809": "",
+            # GDAL drops +over here, so the grid and the saved CRS do not use it either.
+            "+init=epsg:4087 +over": "",
+            "EPSG:27572": "",
+            "EPSG:9311": "",
+            "IAU_2015:30110": "",
+            # Names and remarks of other CRSs are only text.
+            named: "",
+            f'{plain[:-1]},REMARK["Not the PROJ CRS string: +proj=eqc +R_A +over"]]': "",
+            self.compound_wkt(plain, vertical=over, remark=over): "",
+            self.bound_wkt(self.wkt2("+proj=eqc +ellps=intl"), "+proj=longlat +datum=WGS84 +over"): "",
+        }
+        self.assertEqual(dict(zip(expected, self.ignored_by_qgis(expected), strict=True)), expected)
+
+    def test_warns_about_qgis_once(self):
+        # Users open the file in QGIS without reading the manual. One message per run is enough.
+        degrees = ("-g", 10, 10, "-r", 5, 5, "-e", 170, 60, 200, 50)
+        crs = "+proj=merc +ellps=WGS84 +over"
+        raster = self.tile((18000000, 400000, 0, 7000000, 0, -40000), 10, 10, crs)
+        for options, count in (
+            (("-srs", crs, *degrees), 1),
+            (("-srs", crs, *degrees, "--dry-run"), 1),
+            (("-srs", crs, "-u", "meters", "-g", 1000, 1000, "-r", 1000, 1000, "-e", 0, 9000, 9000, 0), 1),
+            (("--raster", raster, "-g", 5, 5), 1),
+            (("-srs", "+proj=merc +ellps=WGS84", *degrees), 0),
+        ):
+            with self.subTest(options=options):
+                output = self.work / "warn.gpkg"
+                log = self.run_cli(*options, "-y", output)
+                self.assertEqual(log.count("WARNING: QGIS can"), count)
+                self.assertEqual("ignore +over" in log, count == 1)
+
+    def test_planetocentric_base_crs(self):
+        # +geoc gives planetocentric latitudes. Reading them as geodetic moved the grid by 21 km.
+        output = self.work / "geocentric.gpkg"
+        self.run_cli("-srs", "+proj=eqc +ellps=WGS84 +geoc", "-g", 10, 10, "-r", 5, 5, "-e", 0, 60, 20, 50, output)
+        y = self.read_parallel(output, 50)[1].GetY(0)
+        self.assertAlmostEqual(y, self.meridian_arc(6378137, 298.257223563, 50, planetocentric=True), delta=1e-3)
+
+    def test_planetocentric_projection_center(self):
+        for crs, origin, ratio in (
+            ("+proj=laea +lat_0=30 +ellps=WGS84 +geoc", 30, 1 - 1 / 298.257223563),
+            ("IAU_2015:49982", 40, 3376200 / 3396190),
+        ):
+            with self.subTest(crs=crs):
+                output = self.work / "center.gpkg"
+                self.run_cli("-srs", crs, "-g", 10, 10, "-r", 5, 5, "-e", -10, 50, 10, 20, "-y", output)
+                ds = ogr.Open(str(output))
+                center = next(iter(ds.GetLayerByName("point")))
+                x, y = center.GetGeometryRef().GetPoint_2D(0)
+                self.assertAlmostEqual(x, 0, delta=1e-3)
+                self.assertAlmostEqual(y, 0, delta=1e-3)
+                expected = math.degrees(math.atan(ratio ** 2 * math.tan(math.radians(origin))))
+                self.assertAlmostEqual(center["lat"], expected, places=8)
+                ds = None
+
+    def test_planetocentric_latitude_reaches_the_ground(self):
+        # A parallel must be at its planetocentric latitude when other software reads the saved CRS.
+        formats = ["gpkg", "sqlite"]
+        if importlib.util.find_spec("pyarrow"):
+            formats.append("parquet")
+        earth, mars = (6378137, 298.257223563), (3396190, 169.894447223612)
+        for crs, ellipsoid, geographic in (
+            ("+proj=longlat +ellps=WGS84 +geoc", earth, True), ("IAU_2015:49902", mars, True),
+            ("+proj=eqc +ellps=WGS84 +geoc", earth, False), ("+proj=laea +lat_0=30 +ellps=WGS84 +geoc", earth, False),
+            ("IAU_2015:49912", mars, False),
+        ):
+            a, rf = ellipsoid
+            geodetic = osr.SpatialReference()
+            geodetic.SetFromUserInput(f"+proj=longlat +a={a} +rf={rf}")
+            expected = math.degrees(math.atan(math.tan(math.radians(50)) / (1 - 1 / rf) ** 2))
+            for ext in formats:
+                with self.subTest(crs=crs, ext=ext):
+                    output = self.work / f"ground.{ext}"
+                    self.run_cli("-srs", crs, "-g", 10, 10, "-r", 5, 5, "-e", 10, 60, 20, 50, "-y", output)
+                    saved, line = self.read_parallel(output, 50)
+                    if geographic:
+                        self.assertEqual(line.GetPoint_2D(0), (10, 50))
+                    for srs in (saved, geodetic):
+                        srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+                    lon, lat, _ = osr.CoordinateTransformation(saved, geodetic).TransformPoint(*line.GetPoint_2D(0))
+                    self.assertAlmostEqual(lon, 10, places=8)
+                    self.assertAlmostEqual(lat, expected, places=8)
+        # A raster in such a CRS has the same latitudes.
+        raster = self.tile((0, 1, 0, 60, 0, -1), 20, 20, "IAU_2015:49902")
+        output = self.work / "raster.gpkg"
+        self.run_cli("--raster", raster, "-g", 10, 10, "-r", 5, 5, output)
+        self.assertEqual(self.read_parallel(output, 50)[1].GetY(0), 50)
+        log = self.run_cli("-srs", "IAU_2015:49902", "-lo", 10, "-g", 10, 10, "-y", output, success=False)
+        self.assertIn("require a projected target CRS", log)
+
+    def test_conic_latitude_limits(self):
+        # Beyond these latitudes PROJ returns huge coordinates or the opposite side of the map without an error.
+        # The apex of Murdoch II is where its textbook radius sqrt(cos(d))*cot(m) - tan(lat - m) becomes zero.
+        apex = {(a, b): (a + b) / 2 + math.degrees(math.atan(
+            math.sqrt(math.cos(math.radians((b - a) / 2))) / math.tan(math.radians((a + b) / 2))))
+            for a, b in ((30, 60), (60, 30), (-30, -60), (0, 60))}
+        self.assertAlmostEqual(apex[30, 60], 89.5034, places=4)
+        conic = "+proj={} +lat_1={} +lat_2={} +ellps=WGS84".format
+        cases = []
+        for a, b, low, high in ((30, 60, -45, 90), (60, 30, -45, 90), (-30, -60, -90, 45), (0, 60, -60, 90), (30, 90, -30, 90)):
+            crs = conic("pconic", a, b)
+            cases += [((crs, low + (low > -90) * 0.001, high - (high < 90) * 0.001), True)]
+            cases += [((crs, low, 50), False), ((crs, low - 0.001, 50), False)] if low > -90 else [
+                ((crs, -50, high), False), ((crs, -50, high + 0.001), False)]
+        for (a, b), top in apex.items():
+            crs, side = conic("murd2", a, b), math.copysign(1, a + b)
+            singular = (a + b) / 2 - side * 90
+            for end, valid in ((top - side * 0.001, True), (top + side * 0.001, False), (side * 90, False)):
+                cases.append(((crs, *sorted((0, end))), valid))
+            for end, valid in ((singular + side * 0.001, True), (singular, False), (singular - side * 0.001, False)):
+                cases.append(((crs, *sorted((side * 10, end))), valid))
+        for latitude, low, high in ((45, -45, 90), (-45, -90, 45), (90, 0, 90), (-90, -90, 0)):
+            crs = f"+proj=ccon +lat_1={latitude} +ellps=WGS84"
+            cases += [((crs, low + (low > -90) * 0.001, high - (high < 90) * 0.001), True),
+                      ((crs, low, 10) if latitude > 0 else (crs, -10, high), False)]
+        # The same limits for other ways to write an angle
+        cases += [((conic("pconic", "30N", "60d0'N"), -44.999, 90), True), ((conic("pconic", "30N", "60d0'N"), -45.001, 90), False)]
+        # Other conics use the latitude itself and have no such limit.
+        cases += [((conic(name, 30, 60), -90, 90), True) for name in ("murd1", "murd3", "euler", "vitk1", "tissot")]
+        for (case, valid), error in zip(cases, self.latitude_errors([case for case, _ in cases]), strict=True):
+            with self.subTest(case=case):
+                self.assertEqual("outside the usable latitudes" not in error and not error, valid, error)
+
+    def test_conic_latitude_limits_cli(self):
+        output = self.work / "grid.gpkg"
+        output.write_bytes(b"original")
+        crs = "+proj=pconic +lat_1=30 +lat_2=60 +ellps=WGS84"
+        grid = ("-g", 15, 15, "-r", 5, 5)
+        # PROJ reports no failure, so the options for failed lines cannot help.
+        for extra in ((), ("--dry-run",), ("-skipf",), ("-skipf", "-p")):
+            with self.subTest(extra=extra):
+                log = self.run_cli("-srs", crs, *grid, "-e", 0, 30, 30, -45, *extra, "-y", output, success=False)
+                self.assertIn("-45 < latitude <= 90", log)
+                self.assertEqual(output.read_bytes(), b"original")
+        self.assertIn("outside the usable latitudes", self.run_cli("-srs", crs, *grid, "-y", output, success=False))
+        self.assertEqual(output.read_bytes(), b"original")
+        # A metre grid is not projected.
+        self.run_cli("-srs", crs, "-u", "meters", "-g", 1000, 1000, "-r", 1000, 1000, "-e", 0, 9000, 9000, 0, "-y", output)
+        # A usable range gives the textbook position, also from a raster.
+        raster = self.tile((0, 200000, 0, 5000000, 0, -200000), 10, 10, crs)
+        for options in (("-srs", crs, "-e", 0, 60, 30, 30), ("--raster", raster)):
+            with self.subTest(options=options):
+                self.run_cli(*options, *grid, "-y", output)
+                line = self.read_parallel(output, 45)[1]
+                scale, angle = 6378137 * math.cos(math.radians(15)), math.sin(math.radians(45))
+                for index in range(line.GetPointCount()):
+                    x, y = line.GetPoint_2D(index)
+                    # cot(45) - tan(45 - 45) = 1 and the radius of the equator is cot(45) + tan(45) = 2.
+                    self.assertAlmostEqual(math.hypot(x, 2 * scale - y), scale, delta=1e-3)
+                if options[0] == "-srs":
+                    self.assertAlmostEqual(x, scale * math.sin(math.radians(30) * angle), delta=1e-3)
+        far = self.tile((0, 1000000, 0, -20000000, 0, -40000000), 10, 10, crs)
+        output.write_bytes(b"original")
+        self.run_cli("--raster", far, *grid, "-y", output, success=False)
+        self.assertEqual(output.read_bytes(), b"original")
+
+    def test_recognizes_proj_string(self):
+        wkt = self.wkt2("+proj=laea +lat_0=30 +ellps=WGS84 +over")
+        srs = osr.SpatialReference()
+        srs.SetFromUserInput(wkt)
+        expected = {
+            "+proj=laea +lat_0=30 +R=1737400": True,
+            "+ellps=WGS84 +R_V +lat_0=30 +proj=laea": True,
+            "  +proj = laea +lat_0=30": True,
+            # Brackets in a title do not make this a WKT definition.
+            "+title=[abc] +proj=laea +lat_0=30": True,
+            "+title={abc} +proj=laea +lat_0=30": True,
+            "+init=epsg:4087": True,
+            "+init=epsg:4087 +over": True,
+            str(self.definition("string.prj", "+proj=laea +lat_0=30 +ellps=WGS84\n")): True,
+            "EPSG:4087": False,
+            "IAU_2015:30180": False,
+            "urn:ogc:def:crs:EPSG::4087": False,
+            # These contain a PROJ string, which a separate check handles.
+            wkt: False,
+            srs.ExportToWkt(["FORMAT=WKT1_GDAL"]): False,
+            json.dumps(json.loads(srs.ExportToPROJJSON())): False,
+            str(self.definition("remark.wkt", wkt)): False,
+            str(self.definition("a+proj=x.wkt", wkt)): False,
+        }
+        self.assertEqual(dict(zip(expected, self.recognizes_proj_string(expected), strict=True)), expected)
+
+    def test_projection_override_rejects_proj_string(self):
+        # A PROJ string can state the latitude itself. PROJ also ignored the override
+        # for strings that WKT2 cannot fully express, while the log reported it as applied.
+        output = self.work / "grid.gpkg"
+        output.write_bytes(b"original")
+        options = ("-g", 10, 10, "-r", 5, 5, "-e", 0, 60, 20, 40, "-y")
+        for crs, override, extra in (
+            ("+proj=laea +lat_0=30 +R=1737400", ("-lo", 45), ()),
+            ("+proj=lcc +lat_1=30 +lat_2=60 +R=1737400", ("-ls2", 45), ("--dry-run",)),
+            ("+init=epsg:4087 +over", ("-ls", 60), ()),
+            (self.definition("string.prj", "+proj=laea +lat_0=30 +ellps=WGS84\n"), ("-lo", 45), ()),
+        ):
+            with self.subTest(crs=crs, extra=extra):
+                log = self.run_cli("-srs", crs, *override, *options, *extra, output, success=False)
+                self.assertIn("cannot be combined with a PROJ string", log)
+                self.assertEqual(output.read_bytes(), b"original")
+
+    def test_projection_override_rejects_wkt_with_proj_string(self):
+        # PROJ reads the string in the remark, so changing only the WKT parameter has no effect.
+        output = self.work / "grid.gpkg"
+        output.write_bytes(b"original")
+        for option in ("+R_V", "+over", "+lon_wrap=180"):
+            with self.subTest(option=option):
+                crs = osr.SpatialReference()
+                crs.SetFromUserInput(f"+proj=laea +lat_0=30 +ellps=WGS84 {option}")
+                definition = self.work / "remark.wkt"
+                definition.write_text(crs.ExportToWkt(["FORMAT=WKT2_2019"]), encoding="utf-8")
+                log = self.run_cli("-srs", definition, "-lo", 45, "-g", 10, 10, "-r", 5, 5,
+                                   "-e", 0, 60, 20, 40, "-y", output, success=False)
+                self.assertIn("have no effect on this CRS", log)
+                self.assertIn(option, log)
+                self.assertEqual(output.read_bytes(), b"original")
+                self.assertIn("have no effect on this CRS", self.run_cli(
+                    "-srs", definition, "-lo", 45, "--dry-run", output, success=False))
+
     def test_projection_override_fixed_origin(self):
         for code, value, ext in (("IAU_2015:30135", -80, "gpkg"), ("IAU_2015:30190", 20, "sqlite"),
                                  ("EPSG:3857", 7, "gpkg"), ("EPSG:3395", 7, "gpkg")):
@@ -1955,7 +2513,7 @@ class SharedCLI:
         log = self.grid(output, "--metadata")
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
-            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.4.1")
+            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.5.0")
         self.assert_spatialite_crs(output, ["grid"], "IAU_2015", 30100)
 
     def assert_spatialite_crs(self, output, layers, authority, code):
@@ -2128,6 +2686,50 @@ class PythonCLI(SharedCLI):
                 result.append(_cli._is_equidistant_cylindrical(srs))
         return result
 
+    def recognizes_proj_string(self, inputs):
+        return [_cli._read_proj_string(text) is not None for text in inputs]
+
+    @staticmethod
+    def read_crs(definition):
+        srs = osr.SpatialReference()
+        srs.SetFromUserInput(definition)
+        return srs
+
+    def ignored_by_qgis(self, definitions):
+        with osr.ExceptionMgr():
+            return [" ".join(_cli._ignored_by_qgis(self.read_crs(definition))) for definition in definitions]
+
+    def latitude_errors(self, cases):
+        """The error for each CRS and latitude range, or an empty string."""
+        errors = []
+        with osr.ExceptionMgr():
+            for definition, south, north in cases:
+                try:
+                    _cli._check_grid_latitudes(self.read_crs(definition), south, north)
+                    errors.append("")
+                except RuntimeError as error:
+                    errors.append(str(error))
+        return errors
+
+    def projection_errors(self, cases):
+        """The error for each CRS with an optional latitude override, or an empty string."""
+        keys = {"-lo": "lat_orig", "-ls": "lat_sp", "-ls2": "lat_sp2"}
+        errors = []
+        with osr.ExceptionMgr():
+            for definition, *override in cases:
+                srs = osr.SpatialReference()
+                srs.SetFromUserInput(definition)
+                try:
+                    _cli._check_proj_string(srs, definition)
+                    _cli._check_projection(srs)
+                    if override:
+                        srs, _ = _cli._override_projection_latitude_parameters(srs, **{keys[override[0]]: float(override[1])})
+                    _cli._check_transformation(_cli._grid_geographic_crs(srs), srs)
+                    errors.append("")
+                except RuntimeError as error:
+                    errors.append(str(error))
+        return errors
+
     def with_proj(self, version):
         """Command that runs this CLI while osr reports another PROJ version."""
         major, minor, micro = version.split(".")
@@ -2204,6 +2806,46 @@ class RStandalone(SharedCLI, unittest.TestCase):
         with patch.object(self, "command", R_COMMAND + ["-e", expression]):
             log = self.run_cli()
         return [value == "TRUE" for value in re.findall(r"recognized: (TRUE|FALSE)", log)]
+
+    def evaluate(self, lines, expression):
+        """Evaluate an R expression for x, each line split at tabs, without running main()."""
+        path = self.work / "lines.txt"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        script = ('eval(parse(text = head(readLines("standalone/mkgraticule_planet.R", encoding = "UTF-8"), -1))); '
+                  f'for (x in strsplit(readLines("{path.as_posix()}", encoding = "UTF-8"), "\t", fixed = TRUE)) '
+                  f'cat("result:", gsub("\n", " ", {expression}), "\n")')
+        with patch.object(self, "command", R_COMMAND + ["-e", script]):
+            return [text.strip() for text in re.findall(r"^result:(.*)$", self.run_cli(), re.MULTILINE)]
+
+    def ignored_by_qgis(self, definitions):
+        return self.evaluate(definitions, 'paste(ignored_by_qgis(st_crs(x)), collapse = " ")')
+
+    def latitude_errors(self, cases):
+        """The error for each CRS and latitude range, or an empty string."""
+        return self.evaluate(["\t".join([definition, repr(south), repr(north)]) for definition, south, north in cases], """tryCatch({
+            check_grid_latitudes(st_crs(x[1]), as.numeric(x[2]), as.numeric(x[3]))
+            ""
+        }, error = conditionMessage)""")
+
+    def recognizes_proj_string(self, inputs):
+        return [text == "TRUE" for text in self.evaluate(inputs, "!is.null(read_proj_string(x))")]
+
+    def projection_errors(self, cases):
+        """The error for each CRS with an optional latitude override, or an empty string."""
+        keys = {"-lo": "lat_orig", "-ls": "lat_sp", "-ls2": "lat_sp2"}
+        lines = ["\t".join([definition, *(f"{keys[o[0]]}\t{o[1]!r}" for o in [override] if o)])
+                 for definition, *override in cases]
+        return self.evaluate(lines, """tryCatch({
+            crs <- st_crs(x[1])
+            check_proj_string(crs, x[1])
+            check_projection(crs)
+            if (length(x) > 1) {
+              override <- setNames(list(as.numeric(x[3])), x[2])
+              crs <- do.call(override_projection_latitude_parameters, c(list(crs), override))$crs
+            }
+            check_transformation(st_crs(infer_geo_crs_from_srs(x[1])), crs)
+            ""
+        }, error = conditionMessage)""")
 
     def test_old_proj_check_survives_failed_conversion(self):
         # Only an unusual method name needs the test conversion.
@@ -2463,7 +3105,7 @@ class PLYTests:
             self.run_cli("-mesh", mesh, "-g", 90, 45, "-r", 30, 20, "-e", -180, 80, 180, -80,
                          "--metadata", *extra, output)
             header, body = output.read_text().split("end_header\n", 1)
-            self.assertIn("comment mkgraticule version=\"2.4.1\"", header)
+            self.assertIn("comment mkgraticule version=\"2.5.0\"", header)
             self.assertIn('comment mkgraticule grid="90 45"', header)
             for key in ("srs", "crs_wkt", "major", "layer", "qview", "yes", "dry_run"):
                 self.assertNotIn(f"comment mkgraticule {key}=", header)

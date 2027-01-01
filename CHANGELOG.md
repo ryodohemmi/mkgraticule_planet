@@ -2,6 +2,50 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.5.0] - 2027-01-01
+
+### Changed
+
+**These changes can affect existing commands and scripts.** They apply to Python, R and the Python API.
+
+- **Latitude options and PROJ strings** — `-lo`, `-ls` and `-ls2` now stop with an error when `-srs` is a PROJ string, given directly, with `+init=` or in a file. This includes combinations that worked in earlier versions. CRS codes, and WKT that does not store a PROJ string, still accept these options.
+- **CRS of the output** — With `-lo`, `-ls` or `-ls2`, the output CRS is now a custom CRS without the name and code of the original projected CRS. Its name starts with `Custom`. Earlier GeoPackages could keep the original code, so `IAU_2015:30135 -lo 90` was still identified as a south polar CRS. The coordinates were correct in GDAL. **Regenerate these GeoPackages if your software identifies CRSs by code.**
+- **Checks of the CRS definition** — A definition with a latitude that PROJ ignores or that collapses the grid now stops with an error, even without `-lo`, `-ls` or `-ls2`. The same applies to a WKT `METHOD` whose name and EPSG identifier disagree, and to a PROJ string that PROJ would read as another projection. See [Latitudes in the CRS definition](docs/cli-reference.md#latitudes-in-the-crs-definition).
+- **Usable latitudes of `murd2`, `pconic` and `ccon`** — Degree grids that leave the usable latitudes of these projections now stop with an error. This includes the default extent, so these projections need `-e`. See [Usable latitudes of some conic projections](docs/cli-reference.md#usable-latitudes-of-some-conic-projections).
+
+#### Migration
+
+| Earlier command | Use instead |
+| --- | --- |
+| `-srs "+proj=laea +lat_0=30 +R=1737400" -lo 45` | `-srs "+proj=laea +lat_0=45 +R=1737400"` |
+| `-srs "+proj=lcc +lat_0=0 +lat_1=20 +lat_2=60 +R=1737400" -ls 25 -ls2 55` | `-srs "+proj=lcc +lat_0=0 +lat_1=25 +lat_2=55 +R=1737400"` |
+| `-srs "+init=epsg:4087" -ls 60` | `-srs EPSG:4087 -ls 60` |
+| `-srs moon.prj -lo 45`, where the file contains a PROJ string | Change `+lat_0` in the file and use `-srs moon.prj` |
+| `-srs "+proj=merc +lat_0=30 +datum=WGS84"` (PROJ ignores `+lat_0`) | `-srs "+proj=merc +datum=WGS84"` |
+| `-srs "+proj=stere +lat_0=90 +lat_ts=-70 +R=1737400"` (PROJ uses the south pole) | `+lat_ts=70` for the north pole, or `+lat_0=-90` for the grid that earlier versions wrote |
+| `-srs "+proj=lcc +lat_1=30 +R=1737400"` (PROJ adds `+lat_2=0`) | Add `+lat_0=30` for one standard parallel, or `+lat_2=0` for the grid that earlier versions wrote |
+| `-srs "+proj=pconic +lat_1=30 +lat_2=60 +R=1737400"` without `-e` | Add `-e` with latitudes above −45, such as `-e -180 90 180 -40` |
+| `-srs IAU_2015:30135 -lo 90`, if other software needs a CRS code | `-srs IAU_2015:30130`, the registered north polar CRS |
+
+Except for the changed extent and the two rows with a choice, the replacements give the same coordinates as the earlier commands in v2.4.1. They do not if the PROJ string contains an option such as `+R_V`, `+over` or `+lon_wrap`, because earlier versions ignored the new latitude there. In the Python API, `lat_orig`, `lat_sp` and `lat_sp2` follow the same rules. Combining them with a PROJ string raises `ValueError`, and a CRS or latitude that cannot be used raises `RuntimeError`.
+
+### Added
+
+- Python and R now warn when QGIS can mistake the output CRS for a registered one and show the grid in the wrong place. This concerns projected CRSs with `+R_A` and similar sphere options, `+over`, or `+pm` without a CRS code. The saved CRS is correct. The warning also appears with `--dry-run`, and the Python API returns it in `warnings`. See [CRSs that QGIS can mistake for registered ones](docs/projected-crs.md#crss-that-qgis-can-mistake-for-registered-ones).
+
+### Fixed
+
+- Python now puts parallels at the right latitude in geographic CRSs with planetocentric latitudes on a flattened body, such as `IAU_2015:49902` (Mars). From v2.3.0 to v2.4.1, the 50°N line was at 50.33°, about 20 km off. **Regenerate these grids.** R and projected CRSs such as `IAU_2015:49912` are not affected. See [Planetocentric latitudes](docs/projected-crs.md#planetocentric-latitudes).
+- Python and R now put the projection center point in the right place in projected CRSs with planetocentric latitudes on a flattened body, such as `IAU_2015:49982` (Mars). In v2.4.1 and earlier, it was about 20 km off there. The label now shows the planetocentric latitude too (39.667° for an origin at 40° geodetic). The grid lines were correct. **Regenerate these files if you use the center point.**
+- GeoPackages now keep planetocentric latitudes in geographic CRSs without a code, such as `+proj=longlat +ellps=WGS84 +geoc`. Files from earlier R versions were read as geodetic, about 21 km off at 50° on WGS84. **Regenerate them.**
+- Python and R now stop when PROJ would silently use another projection than the PROJ string in `-srs`. `+proj=stere +lat_0=90 +lat_ts=-70` was projected from the south pole, and `+proj=lcc +lat_1=30` used a second standard parallel at 0°. **Regenerate grids made with such strings.**
+- Python and R no longer write lines of `murd2`, `pconic` and `ccon` grids at huge coordinates or on the opposite side of the map. With `+proj=pconic +lat_1=30 +lat_2=60`, this happened at and south of 45°S. **Regenerate grids that cross these limits.**
+- Python and R no longer ignore `-lo`, `-ls` and `-ls2` silently for PROJ strings with options such as `+R_V`, `+over` or `+lon_wrap`, or for WKT that stores such a string. Earlier versions reported the new latitude but used the original one. These combinations now stop with an error. **Regenerate grids made with them.**
+- Python and R now stop when a CRS cannot use the latitude given by `-lo`, `-ls` or `-ls2`, and show the allowed values. Earlier versions could write a collapsed grid (`EPSG:4087 -ls 90`), ignore the value (`EPSG:27200 -lo -40`), move the projection to the opposite pole (`EPSG:3031 -ls 75`) or write meaningless coordinates (`EPSG:6244 -lo 90`). See [Latitude overrides](docs/cli-reference.md#latitude-overrides).
+- Python and R no longer write grids from definitions such as `+proj=eqc +lat_ts=90`, which collapses the grid into a line, or `+proj=merc +lat_0=30`, where PROJ ignores the latitude. `--dry-run` finds these and definitions that PROJ cannot convert. See [Latitudes in the CRS definition](docs/cli-reference.md#latitudes-in-the-crs-definition).
+- GeoPackages written by the R script now keep PROJ options that WKT can only store as a PROJ string, such as `+R_A`, `+R_V` and `+over`. Earlier versions saved a CRS that did not match the grid coordinates. The grid was displaced from other data by about 6 to 26 km at 50°N in tests with sphere options on WGS84, and by about 40,075 km past the 180° meridian with `+over`. **Regenerate GeoPackages made with these options in the R script v2.4.1 or earlier.** SpatiaLite and GeoParquet output from R, and all Python output, were not affected. See [Sphere options in R GeoPackages](docs/projected-crs.md#sphere-options-in-r-geopackages).
+- The R script now uses the base CRS of the projection itself. Earlier versions could apply a datum shift to the grid for `+towgs84` combined with `+over`, `+lon_wrap` or a sphere option (about 190 m in a test), misplaced meridians by about 0.26° with `+pm=paris`, and read latitudes as geodetic with `+geoc` (about 21 km at 50° on WGS84). `+proj=eqc +ellps=intl +R_V` stopped with an error. **Regenerate affected R grids in every output format.** See [Datum and prime meridian options in R](docs/projected-crs.md#datum-and-prime-meridian-options-in-r).
+
 ## [2.4.1] - 2027-01-01
 
 ### Changed

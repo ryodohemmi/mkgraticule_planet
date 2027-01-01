@@ -54,8 +54,8 @@ SQLite, GeoParquet and PLY store record values as text. The result exposes struc
 kernel provenance and mesh counts.
 
 Invalid settings raise `ValueError`. File access may raise `OSError`, and
-generation failures may raise `RuntimeError`. Use `yes=True` to approve
-large outputs. `verbose=True` enables console output. `qview=True` opens
+generation failures, including a CRS or latitude that PROJ cannot use, may raise
+`RuntimeError`. Use `yes=True` to approve large outputs. `verbose=True` enables console output. `qview=True` opens
 [Quick View](quick-view.md) after a successful write, with a 3D centerline preview for PLY.
 
 `get_body_radii(body, *, kernel=None, kernel_generic=False)` returns the
