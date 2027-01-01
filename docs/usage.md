@@ -32,6 +32,20 @@ Rscript standalone/mkgraticule_planet.R --raster moon.tif -g 1 1 moon.sqlite
 mkgraticule --raster south_pole.tif -u meters -g 10000 10000 polar.gpkg
 ```
 
+For the [CR1 orthomosaic near the lunar south pole](https://jlpeda.jaxa.jp/en/product/archive/detail_14/index.html),
+use 1° spacing between meridians and 0.01° between parallels:
+
+```sh
+mkgraticule -raster cr1_roi_sfs_1m-ORTHO.tif -g 1 0.01 cr1.gpkg
+```
+
+![QGIS view of a gold graticule extending beyond the rectangular CR1 lunar orthomosaic](cr1_raster_grid.png)
+
+In QGIS, the grid extends beyond the image because `-raster` rounds the
+longitude and latitude bounds outward to the requested intervals.
+Orthomosaic by [Hemmi & Inoue (2025)](https://doi.org/10.5281/zenodo.17153447),
+described in [Hemmi et al. (2025)](https://doi.org/10.3847/PSJ/ae10a4).
+
 - Choose either `--raster` or `-srs` with an optional `-e`. Mesh inputs, kernel
   options and projection parameter overrides conflict with raster input.
   GDAL must report a geographic or projected CRS and an invertible affine
