@@ -4,11 +4,13 @@ on:
     paths-ignore:
       - 'CHANGELOG.md'
       - 'CITATION.cff'
+      - 'docs/*.md'
   push:
     branches: [main]
     paths-ignore:
       - 'CHANGELOG.md'
       - 'CITATION.cff'
+      - 'docs/*.md'
   workflow_dispatch:
 
 permissions:
