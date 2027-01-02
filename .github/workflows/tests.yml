@@ -1,16 +1,6 @@
 name: Tests
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'CHANGELOG.md'
-      - 'CITATION.cff'
-      - 'docs/*.md'
-      - 'docs/*.png'
-      - '.readthedocs.yaml'
-      - 'mkdocs.yml'
-      - 'docs/requirements.txt'
   pull_request:
     paths-ignore:
       - 'CHANGELOG.md'
