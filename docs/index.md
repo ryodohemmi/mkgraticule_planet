@@ -29,6 +29,7 @@ for the lunar south polar file-loading tests in QGIS 3.44.8 LTR and 4.4.0.
 
 ## Features
 
+* Generate a [grid enclosing a vector layer](usage.md#vector-grids) with `mkgraticule --vector craters.shp grid.gpkg`. Add `--fid 3` to select one feature.
 * Generate a [grid enclosing a raster](usage.md#raster-grids) in Python or R with `mkgraticule --raster moon.tif moon.gpkg`. The grid uses the raster's CRS and rounds the bounds outward to the grid spacing.
 * Supports **IAU 2015 planetary coordinate systems**
     * QGIS can use the label fields directly. For standard IAU 2015 CRSs, the output stores WKT2:2019 in GeoPackage [`definition_12_063`](https://www.geopackage.org/spec/#gpkg_spatial_ref_sys_cols_crs_wkt) or SpatiaLite `spatial_ref_sys.srtext`. SpatiaLite also records `IAU_2015` in `auth_name`.

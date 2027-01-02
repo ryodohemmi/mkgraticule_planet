@@ -26,10 +26,13 @@ For a feature and default-value comparison, see [Python and R](implementation-co
 
 | Option | Default | R | Description |
 | ------ | ------- | - | ----------- |
-| `-s`, `-srs`, `--srs` | none | ✓ | Target CRS as an IAU/EPSG code, PROJ/WKT string, or `.wkt`/`.prj` file. Required for 2D output unless using a raster or kernel. |
+| `-s`, `-srs`, `--srs` | none | ✓ | Target CRS as an IAU/EPSG code, PROJ/WKT string, or `.wkt`/`.prj` file. Required for 2D output unless using a raster, vector layer or kernel. |
 | `-raster`, `--raster PATH` | none | ✓ | [Use the raster CRS and round its bounds outward to the grid](usage.md#raster-grids). Exclusive with `-srs`, `-e`, projection overrides, mesh and kernel inputs. |
+| `-vector`, `--vector PATH` | none | ✓ | [Use a vector layer's CRS and bounding box](usage.md#vector-grids). Exclusive with raster options, `-srs`, `-e`, projection overrides, mesh and kernel inputs. |
+| `-layer`, `--vector-layer NAME` | auto for a single layer | ✓ | Input layer for `--vector`. Required for multiple layers. `--layer` names the output layer. |
+| `-fid`, `--fid ID` | all features | ✓ | Select a single OGR feature ID in the `--vector` layer. Includes all parts of a multipart feature. |
 | `-rtol`, `--raster-tolerance FRACTION` | `0.001` | ✓ | With `--raster`, keep a bound on a grid line it passes by at most this fraction of the grid spacing (`0` to `1`) and half a pixel. With `0`, only the allowance for numerical errors remains. See [Raster grids](usage.md#raster-grids). |
-| `-e`, `--extent ulx uly lrx lry` | `-180 90 180 -90` | ✓ | Extent in degrees (`xmin ymax xmax ymin`). Use the grid's latitude type, [planetocentric or planetographic](projected-crs.md#planetocentric-latitudes). With `-u meters`, specify projected metres or use `--raster`. |
+| `-e`, `--extent ulx uly lrx lry` | `-180 90 180 -90` | ✓ | Extent in degrees (`xmin ymax xmax ymin`). Use the grid's latitude type, [planetocentric or planetographic](projected-crs.md#planetocentric-latitudes). With `-u meters`, specify projected metres or use `--raster` or `--vector`. |
 | `-g`, `--grid xstep ystep` | `5 5` (`-u meters`: `5000 5000`) | ✓ | Grid size in degrees (metres with `-u meters`). |
 | `-r`, `--res xres yres` | `0.1 0.1` (`-u meters`: `100 100`) | ✓ | Sampling spacing used to polygonize lines, in degrees (metres with `-u meters`). Recommended range: see [Output size check](#output-size-check). |
 | `-m`, `--major xmajor ymajor` | none | ✓ | Major interval; must be a natural-number multiple of the grid step. Sets `grid_type` to `major`/`minor`. |
@@ -97,7 +100,7 @@ name does not matter.
 For other projections, check the target WKT2 definition for the latitude of
 origin or projection center (`-lo`) and the first or second standard parallel
 (`-ls`, `-ls2`). The CLI rejects missing parameters, invalid fixed origins,
-geographic CRSs and combinations with `--raster`. For example, use
+geographic CRSs and combinations with `--raster` or `--vector`. For example, use
 `-srs EPSG:3031 -ls -75` to set the Antarctic standard parallel to 75°S.
 
 ### Latitudes in the CRS definition
@@ -209,7 +212,7 @@ The previous long option names (`--mesh`, `--origin`, `--far-scale`, `--batch-si
 
 | Combination | Result |
 | ----------- | ------ |
-| Geographic output CRS with angular units other than degrees, supplied by `-srs` or `--raster` | Error, including with `--dry-run` |
+| Geographic output CRS with angular units other than degrees, supplied by `-srs`, `--raster` or `--vector` | Error, including with `--dry-run` |
 | `-u meters` with a geographic CRS, or a projected CRS not in metres | Error |
 | `-u meters` without `-e` | Error |
 | `-u meters` with PLY output | Error |

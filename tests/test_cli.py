@@ -62,6 +62,180 @@ class SharedCLI:
         ds = None
         return path
 
+    def vector_source(self, layers, epsg=4326):
+        path = self.work / "reference.gpkg"
+        ds = ogr.GetDriverByName("GPKG").CreateDataSource(str(path))
+        crs = osr.SpatialReference()
+        crs.SetFromUserInput(f"EPSG:{epsg}" if isinstance(epsg, int) else epsg)
+        for name, coords in layers.items():
+            layer = ds.CreateLayer(name, crs, ogr.wkbPoint)
+            for x, y in coords:
+                feat = ogr.Feature(layer.GetLayerDefn())
+                feat.SetGeometry(ogr.CreateGeometryFromWkt(f"POINT ({x} {y})"))
+                layer.CreateFeature(feat)
+        ds = None
+        return path
+
+    def test_vector_fid(self):
+        path = self.work / "areas.gpkg"
+        ds = ogr.GetDriverByName("GPKG").CreateDataSource(str(path))
+        crs = osr.SpatialReference()
+        crs.ImportFromEPSG(4326)
+        layer = ds.CreateLayer("areas", crs, ogr.wkbMultiPolygon)
+        layer.CreateField(ogr.FieldDefn(".ogr_fid", ogr.OFTInteger))
+        for fid, wkt in [(2, "MULTIPOLYGON (((40 40,41 40,41 41,40 40)))"),
+                         (17, "MULTIPOLYGON (((1 1,2 1,2 2,1 1)),((8 6,9 6,9 7,8 6)))"),
+                         (2**53 + 1, "MULTIPOLYGON (((31 1,32 1,32 2,31 1)))"),
+                         (18, None)]:
+            feat = ogr.Feature(layer.GetLayerDefn())
+            feat.SetFID(fid)
+            feat.SetField(".ogr_fid", 17 if fid == 2 else 2)
+            if wkt:
+                feat.SetGeometry(ogr.CreateGeometryFromWkt(wkt))
+            layer.CreateFeature(feat)
+        ds = None
+        output = self.work / "grid.gpkg"
+        args = ("-vector", path, "-layer", "areas", "-g", 5, 5)
+        self.run_cli(*args, "-fid", 17, "--metadata", output)
+        with closing(sqlite3.connect(output)) as con:
+            record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
+        self.assertEqual(record["extent"], "0 10 10 0")
+        self.assertEqual(record["fid"], "17")
+        self.run_cli(*args, "--fid", 2**53 + 1, "--metadata", output)
+        with closing(sqlite3.connect(output)) as con:
+            record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
+        self.assertEqual(record["fid"], "9007199254740993")
+        self.assertEqual(record["extent"], "30 5 35 0")
+        before = output.read_bytes()
+        for value in (1, 18, -1, "1.5", 2**63):
+            self.run_cli(*args, "--fid", value, output, success=False)
+        self.run_cli("-srs", "EPSG:4326", "-fid", 2, output, success=False)
+        self.assertEqual(output.read_bytes(), before)
+
+    def test_vector_zero_fid(self):
+        path = self.work / "lines.shp"
+        ds = ogr.GetDriverByName("ESRI Shapefile").CreateDataSource(str(path))
+        crs = osr.SpatialReference()
+        crs.ImportFromEPSG(4326)
+        layer = ds.CreateLayer("lines", crs, ogr.wkbLineString)
+        for wkt in ("LINESTRING (1 1, 4 4)", "LINESTRING (10 10, 20 20)"):
+            feat = ogr.Feature(layer.GetLayerDefn())
+            feat.SetGeometry(ogr.CreateGeometryFromWkt(wkt))
+            layer.CreateFeature(feat)
+        ds = None
+        output = self.work / "grid.gpkg"
+        self.run_cli("--vector", path, "--fid", 0, output)
+        ds = ogr.Open(str(output))
+        self.assertEqual(ds.GetLayer(0).GetExtent(), (0, 5, 0, 5))
+
+    def test_vector_planetary_layer(self):
+        path = self.vector_source({"mars": [(11, 2), (19, 9)]}, "IAU_2015:49901")
+        ds = ogr.Open(str(path), 1)
+        layer = ds.GetLayerByName("mars")
+        layer.CreateFeature(ogr.Feature(layer.GetLayerDefn()))
+        ds.CreateLayer("notes", geom_type=ogr.wkbNone)
+        ds = None
+        output = self.work / "grid.gpkg"
+        self.run_cli("--vector", path, "--vector-layer", "mars", "--metadata", output)
+        with closing(sqlite3.connect(output)) as con:
+            record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
+        self.assertEqual(record["extent"], "10 10 20 0")
+        self.assertNotIn("fid", record)
+
+    def test_vector_fresh_extent(self):
+        path = self.vector_source({"sites": [(1, 1), (99, 9)]})
+        with closing(sqlite3.connect(path)) as con:
+            con.execute("UPDATE gpkg_contents SET max_x=9")
+            con.commit()
+        output = self.work / "grid.gpkg"
+        self.run_cli("--vector", path, output)
+        ds = ogr.Open(str(output))
+        self.assertEqual(ds.GetLayer(0).GetExtent(), (0, 100, 0, 10))
+
+    def test_vector_undefined_crs(self):
+        path = self.vector_source({"sites": [(1, 1), (9, 9)]})
+        with closing(sqlite3.connect(path)) as con:
+            con.execute("UPDATE gpkg_geometry_columns SET srs_id=0")
+            con.execute("UPDATE gpkg_contents SET srs_id=0")
+            con.commit()
+        log = self.run_cli("--vector", path, self.work / "grid.gpkg", success=False)
+        self.assertIn("CRS", log)
+
+    def test_vector_prefixed_path(self):
+        path = self.vector_source({"sites": [(1, 1), (9, 9)]})
+        original = path.read_bytes()
+        for option, source in [("--vector", f"GPKG:{path}"), ("--vector", f"SQLITE:{path}"),
+                               ("--raster", f"GPKG:{path}:sites"), ("--raster", f"GTI:{path}"),
+                               ("--vector", f'GPKG:"{path}"'), ("--raster", f'GPKG:"{path}":sites'),
+                               ("--raster", f"vrt://{path}"), ("--raster", f"vrt://{path}?bands=1")]:
+            log = self.run_cli(option, source, path, success=False)
+            self.assertIn("different from the input", log)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_vector_longitude_span(self):
+        path = self.vector_source({"sites": [(-170, 1), (340, 9)]})
+        log = self.run_cli("--vector", path, "--dry-run", self.work / "grid.gpkg")
+        self.assertIn("more than 360", log)
+
+    def test_vector_grid(self):
+        path = self.vector_source({"sites": [(170, -1), (180.0001, 6)]})
+        output = self.work / "grid.gpkg"
+        options = ("-vector", path, "-g", 5, 5, "-r", 1, 1)
+        self.assertIn("Estimated lines: 8", self.run_cli(*options, "--dry-run", output))
+        self.assertFalse(output.exists())
+        self.run_cli(*options, "--metadata", output)
+        with closing(sqlite3.connect(output)) as con:
+            record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
+        self.assertEqual(record["extent"], "170 10 185 -5")
+        self.assertEqual(record["mode"], "vector")
+        self.assertEqual(record["vector_layer"], "sites")
+        self.assertNotIn("raster_tolerance", record)
+
+    def test_vector_layers_meters(self):
+        path = self.vector_source({"other": [(0, 0)], "sites": [(1, -3), (199, 110)]}, 3857)
+        output = self.work / "grid.gpkg"
+        options = ("--vector", path, "-u", "meters", "-g", 100, 100, "-r", 10, 10)
+        for extra in [(), ("--vector-layer", "missing"), ("-layer", "other")]:
+            self.run_cli(*options, *extra, output, success=False)
+        self.run_cli(*options, "-layer", "sites", "--layer", "lines", output)
+        ds = ogr.Open(str(output))
+        self.assertEqual(ds.GetLayerByName("lines").GetExtent(), (0, 200, -100, 200))
+
+    def test_vector_polar(self):
+        path = self.vector_source({"sites": [(-500000, -500000), (500000, 500000)]}, 3413)
+        output = self.work / "polar.gpkg"
+        log = self.run_cli("--vector", path, "--vector-layer", "sites", "-g", 45, 2,
+                           "-r", 2, 0.5, "-nde", output)
+        self.assertGreater(self.assert_counts(output, log)[1], 0)
+        ds = ogr.Open(str(output))
+        grid = ds.GetLayerByName("grid")
+        self.assertEqual(sorted(f["lon"] for f in grid if f["lon"] is not None), list(range(-180, 180, 45)))
+
+    def test_vector_invalid_layer(self):
+        path = self.vector_source({"empty": []})
+        output = self.work / "grid.gpkg"
+        self.run_cli("--vector", path, output, success=False)
+        path = self.work / "unknown.shp"
+        ds = ogr.GetDriverByName("ESRI Shapefile").CreateDataSource(str(path))
+        layer = ds.CreateLayer("unknown", None, ogr.wkbLineString)
+        feat = ogr.Feature(layer.GetLayerDefn())
+        feat.SetGeometry(ogr.CreateGeometryFromWkt("LINESTRING (1 1, 3 4)"))
+        layer.CreateFeature(feat)
+        ds = None
+        self.assertIn("CRS", self.run_cli("--vector", path, output, success=False))
+        self.assertFalse(output.exists())
+
+    def test_vector_conflicts(self):
+        path = self.vector_source({"sites": [(1, 1), (2, 2)]})
+        output = self.work / "grid.gpkg"
+        for extra in [("-srs", "EPSG:4326"), ("-e", 0, 5, 5, 0), ("-rtol", 0), ("-raster", path)]:
+            log = self.run_cli("--vector", path, *extra, output, success=False)
+            self.assertIn("--vector", log)
+            self.assertNotIn("Traceback", log)
+        self.run_cli("--vector", path, path, success=False)
+        self.assertTrue(ogr.Open(str(path)))
+        self.run_cli("--vector-layer", "sites", "-srs", "EPSG:4326", output, success=False)
+
     def test_raster_enclosing_grid(self):
         path = self.raster((21.5, 1, 0, 10.5, 0, -1))
         output = self.work / "enclosing.gpkg"
@@ -343,6 +517,18 @@ class SharedCLI:
         self.assertCountEqual([(points[0], points[-1]) for _, points in lines],
                               [((x, 0), (x, 1)) for x in (359, 360)] +
                               [((359, y), (360, y)) for y in (0, 1)])
+
+    def test_raster_rounded_signed_longitude(self):
+        path = self.work / "world.vrt"
+        ds = gdal.GetDriverByName("VRT").Create(str(path), 3600, 1800, 1)
+        crs = osr.SpatialReference()
+        crs.ImportFromEPSG(4326)
+        ds.SetSpatialRef(crs)
+        ds.SetGeoTransform((-180, 0.10001, 0, 90, 0, -0.1))
+        ds = None
+        log = self.run_cli("--raster", path, "-g", 30, 30, "--dry-run", self.work / "world.gpkg")
+        self.assertNotIn("more than 360", log)
+        self.assertIn("Estimated lines: 20", log)
 
     def test_raster_rounded_global_longitude(self):
         for radius, pixel, excess in [(1737400, 118, 0.00026), (3396190, 463, 230)]:
@@ -1481,7 +1667,7 @@ class SharedCLI:
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
             record = dict(con.execute("SELECT key, value FROM mkgraticule_metadata"))
-            self.assertEqual(record["version"], "2.5.0")
+            self.assertEqual(record["version"], "2.6.0")
             self.assertIn("Moon", record["crs_wkt"])
             self.assertEqual(record["format"], "gpkg")
             self.assertEqual(record["layer"], "grid")
@@ -2528,7 +2714,7 @@ class SharedCLI:
         log = self.grid(output, "--metadata")
         self.assertEqual(self.assert_counts(output, log), (6, 0))
         with closing(sqlite3.connect(output)) as con:
-            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.5.0")
+            self.assertEqual(con.execute("SELECT value FROM mkgraticule_metadata WHERE key='version'").fetchone()[0], "2.6.0")
         self.assert_spatialite_crs(output, ["grid"], "IAU_2015", 30100)
 
     def assert_spatialite_crs(self, output, layers, authority, code):
@@ -3120,7 +3306,7 @@ class PLYTests:
             self.run_cli("-mesh", mesh, "-g", 90, 45, "-r", 30, 20, "-e", -180, 80, 180, -80,
                          "--metadata", *extra, output)
             header, body = output.read_text().split("end_header\n", 1)
-            self.assertIn("comment mkgraticule version=\"2.5.0\"", header)
+            self.assertIn("comment mkgraticule version=\"2.6.0\"", header)
             self.assertIn('comment mkgraticule grid="90 45"', header)
             for key in ("srs", "crs_wkt", "major", "layer", "qview", "yes", "dry_run"):
                 self.assertNotIn(f"comment mkgraticule {key}=", header)

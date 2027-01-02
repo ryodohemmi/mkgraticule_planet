@@ -1,7 +1,7 @@
 # Usage
 
 GeoPackage, SpatiaLite and GeoParquet output require a CRS, including for `--dry-run`.
-Use `-s` / `-srs` / `--srs`, a reference raster, or [Python kernel options](kernels.md).
+Use `-s` / `-srs` / `--srs`, a reference raster or vector layer, or [Python kernel options](kernels.md).
 Missing or blank CRS values stop
 before creating directories or replacing output. To retain the previous Moon
 CRS, add `-srs IAU_2015:30100` to older commands. For other bodies, specify the
@@ -10,6 +10,43 @@ intended CRS. PLY uses input mesh coordinates and does not require `-srs`.
 All three CRS aliases take a value. The old `-s` skip-failures flag has moved to
 `-skipf`; update old commands to use `-skipf` or the unchanged `--skipfailures`.
 The program never guesses the old meaning of `-s` from the presence of a value.
+
+## Vector grids
+
+Use a vector layer as a template for a GeoPackage, SpatiaLite or GeoParquet grid.
+Python and R use the layer CRS and the axis-aligned bounding box in that CRS.
+They round the bounds outward to the grid spacing and draw complete lines across
+the grid. Polygon boundaries and holes do not clip the lines.
+
+~~~bash
+mkgraticule -vector craters.shp -g 5 5 --dry-run grid.gpkg
+mkgraticule --vector geology.gpkg --vector-layer faults --layer graticule --metadata grid.gpkg
+mkgraticule -vector geology.gpkg -layer units -fid 17 --metadata unit17.gpkg
+Rscript standalone/mkgraticule_planet.R -vector polar.gpkg -layer sites -u meters -g 10000 10000 grid.gpkg
+~~~
+
+- Supply the exact input layer name with `-layer` / `--vector-layer` if the dataset
+  contains multiple layers. **`-l` / `--layer` names the output layer.**
+- The layer needs a geographic or projected CRS and a finite bounding box with
+  positive width and height. For a single point or a horizontal or vertical line,
+  supply `-srs` and `-e` instead. Use a different file for output.
+- The same [projection and longitude limits](#raster-coverage-limits) apply as for
+  raster grids. Longitudes are taken as stored. Points at −179° and 179° span
+  358°, while 179° and 181° span 2°. No shortest-arc inference is applied.
+- Use `-u meters` for a projected CRS in metres. Omit `-srs`, `-e`, projection
+  overrides, raster, mesh and kernel inputs. Vector bounds allow only numerical
+  rounding errors. There is no pixel tolerance.
+- Without `-fid`, the grid covers the combined bounds of all nonempty geometries.
+  If the longitude span exceeds 360°, the grid is limited to one cycle.
+- Use `-fid` / `--fid` to select one feature by its non-negative OGR feature ID
+  in the input layer. IDs can start at 0 or 1 and may have gaps. Use the ID
+  reported by the driver, not a row number or an attribute named `id`.
+  A MultiPolygon is one feature, so its bounds include all its parts.
+  A missing ID, empty geometry or zero-width or zero-height box is an error.
+- `--metadata` records the input basename, layer and selected ID as `vector`,
+  `vector_layer` and (when requested) `fid`. Python scans actual geometries for
+  whole-layer bounds to avoid stale cached extents. R reads the layer into
+  memory with sf even when selecting a single feature.
 
 ## Raster grids
 
@@ -86,9 +123,10 @@ described in [Hemmi et al. (2025)](https://doi.org/10.3847/PSJ/ae10a4).
   7°W. See [Output fields](output-fields.md) for the label conventions.
 - Geographic, equirectangular and Mercator grids follow the raster's longitude
   placement across map seams. Grid lines stay on their grid coordinates
-  even if a global map was rounded to whole pixels. When all
-  four edges match the 0° to 360°, −90° to 90° globe within half a pixel,
-  rounding alone does not trigger the longitude warning.
+  even if a global map was rounded to whole pixels. For an unrotated global
+  raster, rounding alone does not trigger the longitude warning if all four
+  edges are within half a pixel of the expected bounds. The longitude range
+  can be 0° to 360° or −180° to 180°. The latitude range is −90° to 90°.
 - For other projections, the program inverse-projects positions along the
   outline of the raster and searches between them for the outermost latitudes
   and longitudes, then rounds outward in degrees before projecting the lines.

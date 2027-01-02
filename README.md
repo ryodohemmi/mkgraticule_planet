@@ -5,7 +5,7 @@
 
 Create planetary-scale graticules with multi-format labels for any **GDAL/PROJ-supported CRS** — exported as **GeoPackage**, **SpatiaLite**, **GeoParquet**, or fitted **3D PLY**.
 
-A Python library and CLI for generating graticules from a CRS, georeferenced raster, shape mesh or SPICE text kernels.
+A Python library and CLI for generating graticules from a CRS, georeferenced raster, vector layer, shape mesh or SPICE text kernels.
 
 ## Quick start (conda-forge, recommended)
 
@@ -54,6 +54,7 @@ See the [changelog](CHANGELOG.md) for release notes.
   * QGIS can use the label fields directly. For standard IAU 2015 CRSs, the output stores WKT2:2019 in GeoPackage [`definition_12_063`](https://www.geopackage.org/spec/#gpkg_spatial_ref_sys_cols_crs_wkt) or SpatiaLite `spatial_ref_sys.srtext`. SpatiaLite also records `IAU_2015` in `auth_name`.
 * Generates degree-based latitude/longitude graticules even when the output CRS is a metre-based projected CRS
 * Generate grids from a [georeferenced raster](docs/usage.md#raster-grids) with `--raster`. Python and R round its bounds outward to the grid spacing.
+* Generate grids from a [vector layer](docs/usage.md#vector-grids) with `--vector`. For example, `mkgraticule --vector geology.gpkg --vector-layer faults grid.gpkg`. Add `-fid 17` to use only feature 17.
 * Write GeoPackage or SpatiaLite layers, or save lines and points together in a [single GeoParquet 2.0.0 file](docs/usage.md#single-file-geoparquet).
 * Generate graticules offline from [SPICE text kernels](docs/kernels.md) with the Python CLI or [Python API](docs/python-api.md).
 * Fitted 3D PLY (Python or R) output for OBJ/mesh shape models
@@ -251,7 +252,7 @@ For this reason, the 2D GIS outputs focus on formats that preserve CRS informati
 
 ## Usage
 
-For 2D output, supply `-s` / `-srs` / `--srs`, a reference raster, or Python kernel options.
+For 2D output, supply `-s` / `-srs` / `--srs`, a reference raster or vector layer, or Python kernel options.
 There is no default CRS. If an older Moon command omitted it, add
 `-srs IAU_2015:30100`; for other bodies, specify the intended CRS. PLY uses the
 input mesh coordinate system and does not require `-srs`.
@@ -409,7 +410,7 @@ Rscript mkgraticule_planet.R -g 10 10 \
 By default, `-g`, `-r`, `-m` and `-e` are in degrees. With `-u meters` (default: `-u degrees`) they are interpreted as metres in the projected output CRS, and an easting/northing grid is written directly in that CRS, without reprojection. This is a planar grid similar to QGIS's Create Grid, not a degree-based graticule.
 
 - Requires a projected CRS with metre units.
-- Supply `-e` in projected metres (`xmin ymax xmax ymin`) or use `--raster` to derive the CRS and round the bounds outward to the grid.
+- Supply `-e` in projected metres (`xmin ymax xmax ymin`) or use `--raster` or `--vector` to derive the CRS and round the bounds outward to the grid.
 - Grid lines are placed at integer multiples of the step (anchored at 0) and span the extent.
 - Defaults are `-g 5000 5000` and `-r 100 100` (metres). Lines are sampled at the `-r` spacing; see [Output size check](#output-size-check) for the recommended range.
 - Output fields are `x`, `y` and `grid_type` (see [Output fields](#output-fields)); no companion point layer is written.

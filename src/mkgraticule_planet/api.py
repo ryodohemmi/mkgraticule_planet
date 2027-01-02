@@ -22,7 +22,8 @@ class GraticuleResult:
 
 def mkgraticule(
     outfile: str | Path, *, srs: str | Path | None = None, raster: str | Path | None = None,
-    raster_tolerance: float = 0.001, format: str | None = None,
+    vector: str | Path | None = None, vector_layer: str | None = None, fid: int | None = None,
+    raster_tolerance: float | None = None, format: str | None = None,
     grid: Sequence[float] | None = None, res: Sequence[float] | None = None,
     extent: Sequence[float] | None = None, major: Sequence[float] | None = None,
     units: str = "degrees", layer: str | None = None, no_duplicate_endpoint: bool = False,
@@ -40,6 +41,8 @@ def mkgraticule(
 ) -> GraticuleResult:
     """Generate one graticule. A dry run returns the plan without writing a file.
 
+    vector uses the bounding box of vector_layer (required for multiple layers).
+    fid selects one OGR feature, including all parts of a multipart geometry.
     For 2D output, raster supplies the CRS and bounds to round out to the grid.
     A bound stays on a grid line it passes by at most raster_tolerance times the
     grid spacing and half a pixel.
@@ -50,6 +53,7 @@ def mkgraticule(
     from ._cli import _execute, _validate
     args.outfile = str(outfile)
     args.srs = None if srs is None else str(srs)
+    args.vector = None if vector is None else str(vector)
     args.raster = None if raster is None else str(raster)
     args.input_mesh = None if input_mesh is None else str(input_mesh)
     args.grid_given, args.res_given, args.extent_given = (v is not None for v in (grid, res, extent))
