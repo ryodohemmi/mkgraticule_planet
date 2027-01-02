@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.6.0] - Unreleased
+
+### Added
+
+- Python and R accept `-vector` / `--vector` to derive the CRS and enclosing
+  grid from a vector layer. Select the input with `-layer` / `--vector-layer`.
+  Use `-fid` / `--fid` to select a single feature. The Python API accepts
+  `vector`, `vector_layer` and `fid`. Output layer names still
+  use `-l` / `--layer` or the API's `layer` argument.
+
+### Fixed
+
+- Reject output paths matching a reference dataset supplied with a GDAL
+  `GPKG:`, `SQLITE:`, `GTI:` or `vrt://` prefix, including quoted GeoPackage subdatasets.
+- Warn when a longitude span wider than 360° is reduced to one cycle.
+
 ## [2.5.0] - 2027-01-01
 
 ### Changed

@@ -12,7 +12,8 @@ identical binary output or identical geometries near projection-domain limits.
 | Optional Rust mesh backend | Experimental, requires `mkgraticule-ray` | — |
 | GeoPackage / SpatiaLite | Yes | Yes; GeoPackage [keeps options such as `+R_A` and `+over`](projected-crs.md#sphere-options-in-r-geopackages) from v2.5.0 |
 | [Single-file GeoParquet 2.0.0](usage.md#single-file-geoparquet) | PyArrow ≥ 21 | arrow ≥ 21 and jsonlite |
-| 2D target CRS | `-srs`, `--raster` or kernel | `-srs` or `--raster` |
+| 2D target CRS | `-srs`, `--raster`, `--vector` or kernel | `-srs`, `--raster` or `--vector` |
+| [Vector layer bounds](usage.md#vector-grids) | Round outward to the grid | Round outward to the grid |
 | [Raster bounds](usage.md#raster-grids) | Round outward to the grid | Round outward to the grid |
 | Degree-based graticules and projected metre grids | Yes | Yes |
 | Degree grids in ellipsoidal [Equidistant Cylindrical](installation.md#proj-version-for-equidistant-cylindrical-grids) CRSs | PROJ ≥ 9.8.0 | PROJ ≥ 9.8.0 |

@@ -6,7 +6,7 @@ suppressPackageStartupMessages({
   library(RSQLite)
 })
 
-VERSION <- "2.5.0"
+VERSION <- "2.6.0"
 args <- commandArgs(trailingOnly = TRUE)
 
 usage <- function(status = 0) {
@@ -44,11 +44,17 @@ usage <- function(status = 0) {
     "      Record generation settings in a SQLite table, Parquet metadata or PLY comments.\n",
     "  -s, -srs, --srs SRS\n",
     "      Set target spatial reference (IAU/EPSG code, PROJ/WKT string, or .wkt/.prj file).\n",
-    "      Required for 2D output unless using --raster.\n",
+    "      Required for 2D output unless using --raster or --vector.\n",
     "      A warning appears if QGIS can ignore a part of the CRS, such as +R_A, +over or +pm in a PROJ string.\n",
     "      See https://spatialreference.org/\n",
     "  -raster, --raster PATH\n",
     "      Use a raster's CRS and round its bounds outward to the grid. Exclusive with -srs and -e.\n",
+    "  -vector, --vector PATH\n",
+    "      Use a vector layer's CRS and round its bounding box outward to the grid.\n",
+    "  -layer, --vector-layer NAME\n",
+    "      Input layer for --vector (required for multiple layers). Use --layer for output.\n",
+    "  -fid, --fid ID\n",
+    "      Use only the feature with this OGR FID in the selected --vector layer.\n",
     "  -rtol, --raster-tolerance FRACTION\n",
     "      With --raster, keep a bound on a grid line it passes by at most this fraction of\n",
     "      the grid spacing and half a pixel (0 to 1, default: 0.001).\n",
@@ -59,7 +65,7 @@ usage <- function(status = 0) {
     "      Use planetocentric latitudes for a planetocentric grid and geodetic latitudes for a planetographic grid.\n",
     "      Requires ulx < lrx and uly > lry.\n",
     "      Default: -180 90 180 -90 (global)\n",
-    "      With -u meters, specify projected metres or use --raster.\n",
+    "      With -u meters, specify projected metres or use --raster or --vector.\n",
     "      Legacy aliases: --lon-min --lat-max --lon-max --lat-min\n",
     "  -g, --grid xstep ystep\n",
     "      Set grid size [xstep ystep] in degrees (default: 5 5)\n",
@@ -266,8 +272,9 @@ parse_args <- function(args) {
       next
     }
 
-    if (key %in% c("-raster", "--raster")) {
-      res[["raster"]] <- expect_n_values(args, i, 1, key)[1]
+    if (key %in% c("-raster", "--raster", "-vector", "--vector", "-fid", "--fid", "-layer", "--vector-layer")) {
+      field <- if (key == "-layer") "vector-layer" else sub("^-+", "", key)
+      res[[field]] <- expect_n_values(args, i, 1, key)[1]
       i <- i + 2
       next
     }
@@ -1384,7 +1391,7 @@ check_grid_latitudes <- function(crs, south, north) {
       "The grid from latitude %.12g to %.12g is outside the usable latitudes of +proj=%s: %s. ",
       "PROJ would place lines far away or on the opposite side of the map without an error, ",
       "so -skipf and -p cannot skip them. Restrict the latitudes with -e. ",
-      "With --raster, a smaller -g can also help."), south, north, params[["proj"]], usable))
+      "With --raster or --vector, a smaller -g can also help."), south, north, params[["proj"]], usable))
   }
 }
 
@@ -2041,11 +2048,9 @@ raster_ring <- function(gt, width, height, inset = 0) {
   cbind(gt[1] + gt[2]*x + gt[3]*y, gt[4] + gt[5]*x + gt[6]*y)
 }
 
-read_raster_frame <- function(path) {
-  info <- sf::gdal_read(path, read_data = FALSE)
-  if (!length(info$bands)) stop("Select a raster dataset with at least one band.")
-  wkt <- info$crs$wkt
-  if (!is.na(info$crs) && wkt_top_keyword(wkt) %in% c("COMPOUNDCRS", "BOUNDCRS")) {
+horizontal_wkt <- function(crs, kind) {
+  wkt <- crs$wkt
+  if (!is.na(crs) && wkt_top_keyword(wkt) %in% c("COMPOUNDCRS", "BOUNDCRS")) {
     # A 2D grid uses the horizontal component of the source.
     source <- extract_wkt_node(wkt, "SOURCECRS")
     if (!is.null(source)) wkt <- source
@@ -2053,15 +2058,54 @@ read_raster_frame <- function(path) {
     if (is.null(horizontal)) horizontal <- extract_wkt_node(wkt, "GEOGCRS")
     wkt <- horizontal
   }
-  if (is.na(info$crs) || !wkt_top_keyword(wkt) %in% c("GEOGCRS", "GEOGCS", "GEODCRS", "PROJCRS", "PROJCS")) {
-    stop("Raster requires a geographic or projected CRS. Assign a CRS or use -srs and -e.")
+  if (is.na(crs) || !wkt_top_keyword(wkt) %in% c("GEOGCRS", "GEOGCS", "GEODCRS", "PROJCRS", "PROJCS")) {
+    stop(kind, " requires a geographic or projected CRS. Assign a CRS or use -srs and -e.")
   }
+  wkt
+}
+
+read_vector_frame <- function(path, layer, fid) {
+  layers <- st_layers(path)$name
+  if (is.null(layer)) {
+    if (length(layers) != 1) stop("Select an input layer with --vector-layer.")
+    layer <- layers[1]
+  }
+  if (!layer %in% layers) stop("Unknown vector layer: ", layer)
+  data <- st_read(path, layer = layer, quiet = TRUE,
+                  fid_column_name = if (is.null(fid)) character(0) else ".ogr_fid")
+  if (!inherits(data, "sf")) stop("Vector layer requires geometry.")
+  wkt <- horizontal_wkt(st_crs(data), "Vector")
+  if (identical(st_crs(data)$Name, "Undefined geographic SRS")) stop("Vector layer requires a CRS.")
+  if (!is.null(fid)) {
+    # sf appends the OGR FID after the attributes and may rename it on collision.
+    fields <- st_drop_geometry(data)
+    matches <- which(fields[[length(fields)]] == fid)
+    if (length(matches) != 1) stop("Unknown vector FID: ", fid)
+    data <- data[matches, ]
+    cat(sprintf("Reference FID: %s\n", fid))
+  }
+  b <- as.numeric(st_bbox(data))
+  if (any(!is.finite(b)) || b[1] >= b[3] || b[2] >= b[4]) {
+    stop("Vector layer requires a finite bounding box with positive width and height.")
+  }
+  # Map the unit square to the envelope for the shared footprint calculations.
+  gt <- c(b[1], b[3] - b[1], 0, b[4], 0, b[2] - b[4])
+  list(wkt = wkt, polygon = st_sfc(st_polygon(list(raster_ring(gt, 1, 1)))),
+       gt = gt, size = c(1, 1),
+       metadata = list(mode = "vector", vector = basename(path), vector_layer = layer))
+}
+
+read_raster_frame <- function(path) {
+  info <- sf::gdal_read(path, read_data = FALSE)
+  if (!length(info$bands)) stop("Select a raster dataset with at least one band.")
+  wkt <- horizontal_wkt(info$crs, "Raster")
   gt <- info$geotransform
   if (info$default_geotransform != 0 || length(gt) != 6 || any(!is.finite(gt)) ||
       gt[2] * gt[6] == gt[3] * gt[5]) stop("Raster requires an invertible affine geotransform.")
   width <- info$cols[2]
   height <- info$rows[2]
   list(wkt = wkt, polygon = st_sfc(st_polygon(list(raster_ring(gt, width, height)))),
+       gt = gt, size = c(width, height),
        metadata = list(mode = "raster", raster = basename(path), raster_size = c(width, height),
                        raster_geotransform = gt))
 }
@@ -2278,9 +2322,9 @@ raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, d
   cylindrical <- !is_meters && projected && length(method) &&
     grepl("Equidistant Cylindrical|Equirectangular|^METHOD[[]\"Mercator |Pseudo[ -]Mercator", method)
   mercator <- cylindrical && grepl("Mercator", method)
-  gt <- frame$metadata$raster_geotransform
-  width <- frame$metadata$raster_size[1]
-  height <- frame$metadata$raster_size[2]
+  gt <- frame$gt
+  width <- frame$size[1]
+  height <- frame$size[2]
   if (!is_meters && projected && !cylindrical) frame$seam <- seam_longitude(target, geographic)
   bounds_of <- function(inset) {
     ring <- raster_ring(gt, width, height, inset)
@@ -2289,7 +2333,7 @@ raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, d
       if (is.null(center)) center <- 0
       ref <- grid_project(geographic, target, cbind(c(center, center+1), 0))
       step <- ref[2, 1] - ref[1, 1]
-      if (!is.finite(step) || step == 0) stop("Cannot determine the raster longitude scale.")
+      if (!is.finite(step) || step == 0) stop("Cannot determine the reference longitude scale.")
       x0 <- ref[1, 1]
       frame$cylinder <<- list(center = center, x0 = x0, step = step)
       lon <- center + (ring[, 1] - x0) / step
@@ -2299,7 +2343,7 @@ raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, d
         y <- pmax(min(poles[, 2]), pmin(max(poles[, 2]), y))
       }
       lat <- grid_project(target, geographic, cbind(x0, y))[, 2]
-      if (!all(is.finite(lat))) stop("Cannot determine the raster latitude range.")
+      if (!all(is.finite(lat))) stop("Cannot determine the reference latitude range.")
       return(c(min(lon), max(lat), max(lon), min(lat)))
     }
     if (!is_meters && projected) {
@@ -2308,7 +2352,7 @@ raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, d
     c(min(ring[, 1]), max(ring[, 2]), max(ring[, 1]), min(ring[, 2]))
   }
   extent <- bounds_of(0)
-  if (is.null(extent)) stop("Raster has no usable coordinate extent.")
+  if (is.null(extent)) stop("Reference has no usable coordinate extent.")
   # Numerical error only: a few units in the last place of the bounds, or
   # projection noise far below both the grid spacing and the pixel size.
   slack <- function(low, high, step) {
@@ -2333,14 +2377,18 @@ raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, d
   }
   if (!is_meters && (!projected || !is.null(frame$cylinder))) {
     # Limit the grid before estimating its size or sampling parallels.
-    if (extent[1] >= 360 - 1e-9) stop("No usable raster longitude range at or below 360 degrees.")
-    half <- abs(extent[3:4] - extent[1:2]) / (2*frame$metadata$raster_size)
+    if (extent[1] >= 360 - 1e-9) stop("No usable ", frame$metadata$mode, " longitude range at or below 360 degrees.")
+    half <- abs(extent[3:4] - extent[1:2]) / (2*frame$size)
     # Check all four original edges before rounding, including on coarse grids.
-    rounded_globe <- gt[3] == 0 && gt[5] == 0 &&
-      all(abs(extent - c(0, 90, 360, -90)) <= rep(half, 2))
+    rounded_globe <- frame$metadata$mode == "raster" && gt[3] == 0 && gt[5] == 0 &&
+      (all(abs(extent - c(0, 90, 360, -90)) <= rep(half, 2)) ||
+       all(abs(extent - c(-180, 90, 180, -90)) <= rep(half, 2)))
     if (inner[3] > 360 + 1e-9 && !rounded_globe) {
-      message("WARNING: Raster extends beyond 360 degrees longitude. ",
+      message("WARNING: ", if (frame$metadata$mode == "raster") "Raster" else "Vector", " extends beyond 360 degrees longitude. ",
               "No grid will be generated beyond 360 degrees.")
+    }
+    if (extent[3] - extent[1] > 360 + 1e-9 && !rounded_globe && inner[3] <= 360 + 1e-9) {
+      message("WARNING: Reference spans more than 360 degrees longitude. The grid covers only one longitude cycle.")
     }
     extent[3] <- min(extent[3], 360)
     if (extent[3]-extent[1] > 360) {
@@ -2352,7 +2400,7 @@ raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, d
     extent[2] <- min(90, extent[2])
     extent[4] <- max(-90, extent[4])
   }
-  if (extent[1] >= extent[3] || extent[4] >= extent[2]) stop("Raster has no usable coordinate extent.")
+  if (extent[1] >= extent[3] || extent[4] >= extent[2]) stop("Reference has no usable coordinate extent.")
   # Use the same bounds for previews, metadata and output.
   x <- round_out(extent[1], extent[3], inner[1], inner[3], dx, slack_x)
   y <- round_out(extent[4], extent[2], inner[4], inner[2], dy, slack_y)
@@ -2382,10 +2430,10 @@ raster_bounds <- function(frame, target, geographic, is_meters, projected, dx, d
       y <- limit_latitude(round_out(extent[4], extent[2], extent[4], extent[2], dy, slack_y))
     }
   }
-  if (x[1] >= x[2] || y[1] >= y[2]) stop("Raster has no usable coordinate extent.")
+  if (x[1] >= x[2] || y[1] >= y[2]) stop("Reference has no usable coordinate extent.")
   # Adding zero turns -0 into 0.
   frame$extent <- c(x[1], y[2], x[2], y[1]) + 0
-  frame$metadata$raster_tolerance <- tolerance
+  if (frame$metadata$mode == "raster") frame$metadata$raster_tolerance <- tolerance
   frame
 }
 
@@ -2409,7 +2457,7 @@ project_raster_line <- function(line, src, dst, cylinder, seam = NULL) {
   if (!is.null(cylinder)) {
     xy <- grid_project(src, dst, cbind(cylinder$center, coords[, 2]))
     xy[, 1] <- cylinder$x0 + (coords[, 1]-cylinder$center) * cylinder$step
-    if (!all(is.finite(xy))) stop("Cannot project the raster grid in this latitude range.")
+    if (!all(is.finite(xy))) stop("Cannot project the grid in this latitude range.")
     return(list(st_linestring(xy)))
   }
   if (!is.null(seam)) {
@@ -2459,29 +2507,58 @@ out_info  <- resolve_output_format(
 )
 output    <- out_info$outfile
 frame <- NULL
-if (!is.null(opts[["raster"]])) {
+is_vector <- !is.null(opts[["vector"]])
+fid <- opts[["fid"]]
+if (!is.null(fid)) {
+  if (!is_vector) stop("--fid requires --vector.")
+  if (!grepl("^[0-9]+$", fid)) stop("--fid requires a non-negative integer.")
+  fid <- sub("^0+(?=[0-9])", "", fid, perl = TRUE)
+  if (nchar(fid) > 19 || (nchar(fid) == 19 && fid > "9223372036854775807")) stop("--fid exceeds signed 64-bit range.")
+}
+if (!is_vector && !is.null(opts[["vector-layer"]])) stop("--vector-layer requires --vector.")
+if (is_vector && !is.null(opts[["raster"]])) stop("Choose either --raster or --vector.")
+if (is_vector && !is.null(opts[["raster-tolerance"]])) stop("--raster-tolerance cannot be used with --vector.")
+kind <- if (is_vector) "vector" else "raster"
+reference <- opts[[kind]]
+if (!is.null(reference)) {
+  option <- paste0("--", kind)
   if (!is.null(proj_crs) || any(c("lon-min", "lon-max", "lat-min", "lat-max") %in% names(opts))) {
-    stop("--raster supplies both CRS and extent. Use either --raster or -srs with optional -e.")
+    stop(option, " supplies both CRS and extent. Use either ", option, " or -srs with optional -e.")
   }
   if (!is.null(opts[["input-mesh"]]) || identical(out_info$format, "ply")) {
-    stop("--raster requires GeoPackage, SpatiaLite or GeoParquet output and conflicts with --input-mesh.")
+    stop(option, " requires GeoPackage, SpatiaLite or GeoParquet output and conflicts with --input-mesh.")
   }
   if (any(c("lat-orig", "lat-sp", "lat-sp2") %in% names(opts))) {
-    stop("Choose either --raster or -srs with projection overrides.")
+    stop("Choose either ", option, " or -srs with projection overrides.")
   }
-  if (identical(normalizePath(opts[["raster"]], mustWork = FALSE), normalizePath(output, mustWork = FALSE))) {
-    stop("Choose an output path different from the input raster.")
+  # Compare plain paths and GDAL names such as GPKG:"path":table and vrt://path?options.
+  path <- sub("^(vrt://|GPKG:|SQLITE:|GTI:)+", "", reference, ignore.case = TRUE)
+  candidates <- reference
+  if (path != reference) {
+    path <- gsub('"', "", path, fixed = TRUE)
+    candidates <- c(candidates, path)
+    separators <- gregexpr("[:?]", path)[[1]]
+    for (pos in separators[separators > 1]) candidates <- c(candidates, substr(path, 1, pos - 1))
   }
-  raster_tolerance <- to_num(get_optional(opts, "raster-tolerance", "0.001"), "--raster-tolerance / -rtol")
-  if (!is.finite(raster_tolerance) || raster_tolerance < 0 || raster_tolerance > 1) {
-    stop(sprintf("raster-tolerance must be a fraction from 0 to 1 (got %s).", raster_tolerance))
+  if (normalizePath(output, mustWork = FALSE) %in% normalizePath(candidates, mustWork = FALSE)) {
+    stop("Choose an output path different from the input ", kind, ".")
   }
-  frame <- read_raster_frame(opts[["raster"]])
+  if (is_vector) {
+    raster_tolerance <- 0
+    frame <- read_vector_frame(reference, opts[["vector-layer"]], fid)
+    frame$metadata$fid <- fid
+  } else {
+    raster_tolerance <- to_num(get_optional(opts, "raster-tolerance", "0.001"), "--raster-tolerance / -rtol")
+    if (!is.finite(raster_tolerance) || raster_tolerance < 0 || raster_tolerance > 1) {
+      stop(sprintf("raster-tolerance must be a fraction from 0 to 1 (got %s).", raster_tolerance))
+    }
+    frame <- read_raster_frame(reference)
+  }
   proj_crs <- frame$wkt
-  cat(sprintf("Reference raster: %s\n", opts[["raster"]]))
+  cat(sprintf("Reference %s: %s\n", kind, reference))
 }
 if (!identical(out_info$format, "ply") && (is.null(proj_crs) || !nzchar(trimws(proj_crs)))) {
-  stop("-s/-srs/--srs is required for 2D output unless using --raster. Specify a CRS code, PROJ/WKT string, or .wkt/.prj file (e.g. -srs IAU_2015:30100 for Moon).")
+  stop("-s/-srs/--srs is required for 2D output unless using --raster or --vector. Specify a CRS code, PROJ/WKT string, or .wkt/.prj file (e.g. -srs IAU_2015:30100 for Moon).")
 }
 if (!identical(out_info$format, "ply") && any(c("lat-orig", "lat-sp", "lat-sp2") %in% names(opts)) &&
     !is.null(read_proj_string(proj_crs))) {
@@ -2625,7 +2702,7 @@ if (!is.null(frame)) {
   lat_max <- frame$extent[2]
   lon_max <- frame$extent[3]
   lat_min <- frame$extent[4]
-  if (lon_min >= lon_max || lat_min >= lat_max) stop("Raster has no usable coordinate extent.")
+  if (lon_min >= lon_max || lat_min >= lat_max) stop("Reference has no usable coordinate extent.")
 }
 if ((!is.null(lat_orig) || !is.null(lat_sp) || !is.null(lat_sp2)) && !projected) {
   stop("--lat-orig/--lat-sp/--lat-sp2 require a projected target CRS.")

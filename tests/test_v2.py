@@ -69,6 +69,36 @@ class V2Tests(unittest.TestCase):
         self.assertAlmostEqual(parallel.GetGeometryRef().GetY(0), 0, places=4)
         self.assertIsNone(layer.GetSpatialRef().GetAuthorityCode(None))
 
+    def test_vector_fid_api(self):
+        source = self.directory / "areas.geojson"
+        source.write_text(json.dumps({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "id": i, "properties": {},
+             "geometry": {"type": "LineString", "coordinates": [[x, 1], [x+2, 4]]}}
+            for i, x in [(5, 1), (17, 21)]]}))
+        result = mkgraticule(self.directory / "grid.gpkg", vector=source, fid=17)
+        self.assertEqual(result.metadata["fid"], 17)
+        self.assertEqual(result.metadata["extent"], "20 5 25 0")
+
+    def test_vector_api(self):
+        source = self.directory / "moon.gpkg"
+        mkgraticule(source, srs="IAU_2015:30100", extent=(0, 10, 10, 0), layer="sites")
+        output = self.directory / "grid.gpkg"
+        with self.assertRaisesRegex(ValueError, "--fid"):
+            mkgraticule(output, vector=source, fid=True)
+        with self.assertRaisesRegex(ValueError, "FID"):
+            mkgraticule(output, vector=source, fid=9999)
+        plan = mkgraticule(output, vector=source, vector_layer="sites", dry_run=True)
+        self.assertFalse(output.exists())
+        result = mkgraticule(output, vector=source, vector_layer="sites")
+        self.assertEqual(plan.metadata["extent"], "0 10 10 0")
+        self.assertEqual(result.metadata["extent"], plan.metadata["extent"])
+        ds = ogr.Open(str(output))
+        self.assertAlmostEqual(ds.GetLayer(0).GetSpatialRef().GetSemiMajor(), 1737400)
+        for conflict in (dict(kernel_generic=True, body="MOON"), dict(input_mesh="test.obj"),
+                         dict(lat_orig=30), dict(raster_tolerance=0)):
+            with self.assertRaisesRegex(ValueError, "--vector"):
+                mkgraticule(output, vector=source, **conflict)
+
     def test_raster_api(self):
         raster = self.directory / "rotated.tif"
         ds = gdal.GetDriverByName("GTiff").Create(str(raster), 10, 10, 1)

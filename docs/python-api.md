@@ -13,7 +13,8 @@ print(phobos.output_path, phobos.vertex_count)
 ~~~
 
 ~~~text
-mkgraticule(outfile, *, srs=None, raster=None, raster_tolerance=0.001,
+mkgraticule(outfile, *, srs=None, raster=None, vector=None, vector_layer=None, fid=None,
+            raster_tolerance=None,
             format=None, grid=None, res=None, extent=None,
             major=None, units="degrees", layer=None, no_duplicate_endpoint=False,
             skipfailures=False, partial_reprojection=False, lat_orig=None,
@@ -31,13 +32,18 @@ as geodetic (planetographic) latitudes in degrees. On a planetocentric grid,
 the degree `extent` and grid labels still use planetocentric latitudes.
 See the [Mars example](projected-crs.md#planetocentric-latitudes).
 
+For a [vector grid](usage.md#vector-grids), use
+`mkgraticule("grid.gpkg", vector=Path("geology.gpkg"), vector_layer="faults")`.
+The layer supplies both CRS and bounds. Specify `vector_layer` for a multi-layer
+dataset. Pass `fid=17` to use only the feature with OGR ID 17, including all its parts. Use `layer` to name the output layer. Leave `raster_tolerance` unset.
+
 For a [raster grid](usage.md#raster-grids), use
 `mkgraticule("moon.gpkg", raster=Path("moon.tif"), grid=(1, 1))`.
 The raster supplies the CRS and outer pixel bounds. Omit `srs` and `extent`.
 From v2.3.1, each bound rounds outward to the nearest multiple of the grid
 spacing. Lines span the enclosing grid even outside the raster outline.
 A bound stays on a grid line it passes by at most `raster_tolerance` times the
-grid spacing (default `0.001`) and half a pixel. With `raster_tolerance=0`,
+grid spacing (`None` selects `0.001` for rasters) and half a pixel. With `raster_tolerance=0`,
 only a small allowance for floating-point and coordinate transformation
 errors remains.
 

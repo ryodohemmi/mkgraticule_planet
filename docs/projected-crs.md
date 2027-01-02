@@ -40,7 +40,7 @@ mkgraticule ... -nde
 ## Planetary CRS
 
 The `-srs` option (also `-s` and `--srs`) accepts any coordinate reference system supported by GDAL / PROJ.
-For 2D output, a [reference raster](usage.md#raster-grids) or Python kernel can also supply the CRS. PLY uses
+For 2D output, a [reference raster](usage.md#raster-grids), [vector layer](usage.md#vector-grids) or Python kernel can also supply the CRS. PLY uses
 input mesh coordinates and does not require this option.
 In both Python and R, this includes authority codes, custom PROJ strings, WKT
 strings, and paths to CRS definition files (`.wkt` or `.prj`). Quote paths that
@@ -81,7 +81,7 @@ The affected options are those that WKT can only keep as a PROJ string:
   tested positions did not change.
 
 The issue affected degree and metre grids from `-srs`, WKT files that contain such
-a PROJ string, and `--raster`. Other options, projections and parameters can give
+a PROJ string, `--raster` and `--vector`. Other options, projections and parameters can give
 different offsets. The issue was confirmed in v1.2.1, v2.3.1, v2.4.0 and v2.4.1
 for the sphere options, and in v2.4.1 for `+over`.
 

@@ -30,7 +30,7 @@ python mkgraticule_planet.py -u meters -g 100000 100000 -e -500000 500000 500000
 #
 # This software is provided "as is", without warranty of any kind.
 
-__version__ = "2.5.0"
+__version__ = "2.6.0"
 
 """Public, non-interactive planetary graticule generation."""
 from dataclasses import dataclass, field
@@ -56,7 +56,8 @@ class GraticuleResult:
 
 def mkgraticule(
     outfile: str | Path, *, srs: str | Path | None = None, raster: str | Path | None = None,
-    raster_tolerance: float = 0.001, format: str | None = None,
+    vector: str | Path | None = None, vector_layer: str | None = None, fid: int | None = None,
+    raster_tolerance: float | None = None, format: str | None = None,
     grid: Sequence[float] | None = None, res: Sequence[float] | None = None,
     extent: Sequence[float] | None = None, major: Sequence[float] | None = None,
     units: str = "degrees", layer: str | None = None, no_duplicate_endpoint: bool = False,
@@ -74,6 +75,8 @@ def mkgraticule(
 ) -> GraticuleResult:
     """Generate one graticule. A dry run returns the plan without writing a file.
 
+    vector uses the bounding box of vector_layer (required for multiple layers).
+    fid selects one OGR feature, including all parts of a multipart geometry.
     For 2D output, raster supplies the CRS and bounds to round out to the grid.
     A bound stays on a grid line it passes by at most raster_tolerance times the
     grid spacing and half a pixel.
@@ -83,6 +86,7 @@ def mkgraticule(
     args = argparse.Namespace(**locals())
     args.outfile = str(outfile)
     args.srs = None if srs is None else str(srs)
+    args.vector = None if vector is None else str(vector)
     args.raster = None if raster is None else str(raster)
     args.input_mesh = None if input_mesh is None else str(input_mesh)
     args.grid_given, args.res_given, args.extent_given = (v is not None for v in (grid, res, extent))
@@ -1518,7 +1522,7 @@ def get_args(argv=None):
         type=str,
         default=None,
         help="Set target spatial reference (IAU/EPSG code, PROJ/WKT string, or .wkt/.prj file).\
-            \nRequired for 2D output unless using --raster or kernel radii.\
+            \nRequired for 2D output unless using --raster, --vector or kernel radii.\
             \nA warning appears if QGIS can ignore a part of the CRS, such as +R_A, +over or +pm in a PROJ string.\
             \nSee https://spatialreference.org/",
     )
@@ -1527,7 +1531,19 @@ def get_args(argv=None):
         help="Use a raster's CRS and round its bounds outward to the grid. Exclusive with -srs and -e.",
     )
     parser.add_argument(
-        "-rtol", "--raster-tolerance", type=float, default=0.001, metavar="FRACTION",
+        "-vector", "--vector", type=str, metavar="PATH",
+        help="Use a vector layer's CRS and round its bounding box outward to the grid.",
+    )
+    parser.add_argument(
+        "-layer", "--vector-layer", type=str, metavar="NAME",
+        help="Input layer for --vector (required for multiple layers). Use --layer for output.",
+    )
+    parser.add_argument(
+        "-fid", "--fid", type=int, metavar="ID",
+        help="Use only the feature with this OGR FID in the selected --vector layer.",
+    )
+    parser.add_argument(
+        "-rtol", "--raster-tolerance", type=float, metavar="FRACTION",
         help="With --raster, keep a bound on a grid line it passes by at most this fraction of\
             \nthe grid spacing and half a pixel (0 to 1, default: 0.001).\
             \nUse 0 to allow only for numerical rounding and projection errors.",
@@ -1542,7 +1558,7 @@ def get_args(argv=None):
         action=_StoreGiven,
         help="Set a spatial extent of the output file in degrees.\
             \nUse planetocentric latitudes for a planetocentric grid and geodetic latitudes for a planetographic grid.\
-            \nWith -u meters, specify projected metres or use --raster.",
+            \nWith -u meters, specify projected metres or use --raster or --vector.",
     )
     parser.add_argument(
         "-u",
@@ -1636,8 +1652,8 @@ def get_args(argv=None):
     _reject_unknown_option_tokens(parser, argv)
     args = parser.parse_args(argv)
     if args.list_bodies or args.kernel_info:
-        if args.raster is not None:
-            parser.error("Choose either --raster or kernel inspection.")
+        if args.raster is not None or args.vector is not None or args.vector_layer is not None or args.fid is not None:
+            parser.error("Choose either --raster/--vector or kernel inspection.")
         if args.outfile or not (args.kernel or args.kernel_generic):
             parser.error("Kernel inspection requires --kernel or --kernel-generic and no output file")
         if args.kernel_info and args.body is None:
@@ -1692,13 +1708,29 @@ def _validate(args):
     if len(args.color) != 3 or not all(isinstance(c, Integral) and 0 <= c <= 255 for c in args.color):
         raise ValueError("color requires three integer channels in 0..255")
     has_kernel = bool(args.kernel or args.kernel_generic)
-    if args.raster is not None:
+    if args.fid is not None:
+        if args.vector is None:
+            raise ValueError("--fid requires --vector.")
+        if isinstance(args.fid, bool) or not isinstance(args.fid, Integral) or not 0 <= int(args.fid) < 2**63:
+            raise ValueError("--fid requires a non-negative signed 64-bit integer.")
+        args.fid = int(args.fid)
+    if args.vector_layer is not None and args.vector is None:
+        raise ValueError("--vector-layer requires --vector.")
+    if args.vector is not None and args.raster is not None:
+        raise ValueError("Choose either --raster or --vector.")
+    if args.vector is not None and args.raster_tolerance is not None:
+        raise ValueError("--raster-tolerance cannot be used with --vector.")
+    if args.raster_tolerance is None:
+        args.raster_tolerance = 0.001 if args.vector is None else 0.
+    args.reference = args.vector if args.vector is not None else args.raster
+    option = "--vector" if args.vector is not None else "--raster"
+    if args.reference is not None:
         if args.srs is not None or args.extent_given:
-            raise ValueError("--raster supplies both CRS and extent. Use either --raster or -srs with optional -e.")
+            raise ValueError(f"{option} supplies both CRS and extent. Use either {option} or -srs with optional -e.")
         if has_kernel or args.input_mesh is not None:
-            raise ValueError("Choose either --raster or a mesh/kernel input.")
+            raise ValueError(f"Choose either {option} or a mesh/kernel input.")
         if any(v is not None for v in (args.lat_orig, args.lat_sp, args.lat_sp2)):
-            raise ValueError("Choose either --raster or -srs with projection overrides.")
+            raise ValueError(f"Choose either {option} or -srs with projection overrides.")
         if not 0 <= args.raster_tolerance <= 1:
             raise ValueError(f"raster-tolerance must be a fraction from 0 to 1 (got {args.raster_tolerance}).")
     if has_kernel and (args.body is None or args.srs is not None or args.input_mesh is not None):
@@ -1709,10 +1741,10 @@ def _validate(args):
     if args.ray_engine is not None and not args.input_mesh:
         raise ValueError("--ray-engine requires an input mesh")
     fmt_key, _, _, _, _ = _resolve_output_format(args.outfile, args.format)
-    if args.raster is not None and fmt_key == "ply":
-        raise ValueError("--raster requires GeoPackage, SpatiaLite or GeoParquet output.")
-    if not has_kernel and args.raster is None and fmt_key != "ply" and (args.srs is None or not args.srs.strip()):
-        raise ValueError("-s/-srs/--srs is required for 2D output unless using --raster or kernel radii. "
+    if args.reference is not None and fmt_key == "ply":
+        raise ValueError(f"{option} requires GeoPackage, SpatiaLite or GeoParquet output.")
+    if not has_kernel and args.reference is None and fmt_key != "ply" and (args.srs is None or not args.srs.strip()):
+        raise ValueError("-s/-srs/--srs is required for 2D output unless using --raster, --vector or kernel radii. "
                      "specify a CRS code, PROJ/WKT string, or .wkt/.prj file "
                      "(e.g. -srs IAU_2015:30100 for Moon).")
     if (fmt_key != "ply" and any(v is not None for v in (args.lat_orig, args.lat_sp, args.lat_sp2))
@@ -1747,7 +1779,7 @@ def _validate(args):
             raise ValueError(f"xstep must be <= 360 (got {xstep}).")
         if ystep > 180:
             raise ValueError(f"ystep must be <= 180 (got {ystep}).")
-    elif not args.extent_given and args.raster is None:
+    elif not args.extent_given and args.reference is None:
         raise ValueError("-u meters requires -e/--extent in projected CRS meters (ulx uly lrx lry).")
     if args.far_scale <= 0:
         raise ValueError(f"ray-scale must be > 0 (got {args.far_scale}).")
@@ -2482,7 +2514,7 @@ def _check_grid_latitudes(srs, south, north):
             f"The grid from latitude {south:.12g} to {north:.12g} is outside the usable latitudes of "
             f"+proj={params['proj']}: {usable}. PROJ would place lines far away or on the opposite side of the map "
             "without an error, so -skipf and -p cannot skip them. Restrict the latitudes with -e. "
-            "With --raster, a smaller -g can also help.")
+            "With --raster or --vector, a smaller -g can also help.")
 
 
 def _ignored_by_qgis(srs):
@@ -3391,7 +3423,7 @@ def _estimate_grid(args):
     xmin, xmax = min(ulx, lrx), max(ulx, lrx)
     ymin, ymax = min(lry, uly), max(lry, uly)
 
-    if args.units == "meters" or args.raster is not None:
+    if args.units == "meters" or args.reference is not None:
         n_x = max(0, int(np.floor(xmax / xstep + 1e-9)) - int(np.ceil(xmin / xstep - 1e-9)) + 1)
         n_y = max(0, int(np.floor(ymax / ystep + 1e-9)) - int(np.ceil(ymin / ystep - 1e-9)) + 1)
         per_h = int(np.ceil((xmax - xmin) / xres)) + 1
@@ -3595,7 +3627,7 @@ def _raster_degree_bounds(args, srs, ring, gt, width, height, inset):
         ref = _raster_xy(forward, np.array([[center, 0.], [center + 1., 0.]]))
         step = ref[1, 0] - ref[0, 0]
         if not np.isfinite(step) or step == 0:
-            raise ValueError("Cannot determine the raster longitude scale.")
+            raise ValueError("Cannot determine the reference longitude scale.")
         args.cylinder = (center, ref[0, 0], step)
         lon = center + (ring[:, 0] - ref[0, 0]) / step
         y = ring[:, 1]
@@ -3605,7 +3637,7 @@ def _raster_degree_bounds(args, srs, ring, gt, width, height, inset):
         ll = _raster_xy(inverse, np.column_stack((np.full(len(y), ref[0, 0]), y)))
         lat = ll[:, 1]
         if not np.isfinite(lat).all():
-            raise ValueError("Cannot determine the raster latitude range.")
+            raise ValueError("Cannot determine the reference latitude range.")
         return [lon.min(), lat.max(), lon.max(), lat.min()]
 
     args.seam = seam = _seam_longitude(srs, forward)
@@ -3810,15 +3842,76 @@ def _check_equidistant_cylindrical(srs):
         )
 
 
-def _prepare_raster(args, outfile):
-    if Path(args.raster).resolve() == Path(outfile).resolve():
-        raise ValueError("Choose an output path different from the input raster.")
-    ds = gdal.OpenEx(args.raster, gdal.OF_RASTER)
-    if ds is None or not ds.RasterCount:
-        raise ValueError("Cannot read raster. Select a georeferenced raster dataset.")
-    srs = ds.GetSpatialRef()
+def _vector_frame(args):
+    ds = gdal.OpenEx(args.vector, gdal.OF_VECTOR)
+    if ds is None or not ds.GetLayerCount():
+        raise ValueError("Cannot read vector dataset.")
+    if args.vector_layer is None and ds.GetLayerCount() != 1:
+        raise ValueError("Select an input layer with --vector-layer.")
+    layer = ds.GetLayerByName(args.vector_layer) if args.vector_layer is not None else ds.GetLayer(0)
+    if layer is None or (args.vector_layer is not None and layer.GetName() != args.vector_layer):
+        raise ValueError(f"Unknown vector layer: {args.vector_layer}")
+    srs = layer.GetSpatialRef()
+    if not srs or srs.GetName() == "Undefined geographic SRS":
+        raise ValueError("Vector layer requires a CRS.")
+    # Stored extents can be stale, and spatial indexes can round coordinates.
+    if args.fid is None:
+        features = layer
+    else:
+        feature = layer.GetFeature(args.fid)
+        if feature is None or feature.GetFID() != args.fid:
+            raise ValueError(f"Unknown vector FID: {args.fid}")
+        features = (feature,)
+        args.details["fid"] = args.fid
+        _emit(f"Reference FID: {args.fid}")
+    bounds = None
+    for feature in features:
+        geometry = feature.GetGeometryRef()
+        if geometry is None or geometry.IsEmpty():
+            continue
+        x0, x1, y0, y1 = geometry.GetEnvelope()
+        if bounds is None:
+            bounds = (x0, x1, y0, y1)
+        else:
+            bounds = (min(bounds[0], x0), max(bounds[1], x1), min(bounds[2], y0), max(bounds[3], y1))
+    if not bounds or not np.isfinite(bounds).all() or bounds[0] >= bounds[1] or bounds[2] >= bounds[3]:
+        raise ValueError("Vector layer requires a finite bounding box with positive width and height.")
+    left, right, bottom, top = bounds
+    args.details.update(mode="vector", vector=os.path.basename(args.vector), vector_layer=layer.GetName())
+    _emit(f"Reference vector: {args.vector} ({layer.GetName()})")
+    # Map the unit square to the envelope for the shared footprint calculations.
+    return srs.Clone(), (left, right - left, 0., top, 0., bottom - top), 1, 1
+
+
+def _prepare_reference(args, outfile):
+    kind = "vector" if args.vector is not None else "raster"
+    # Compare plain paths and GDAL names such as GPKG:"path":table and vrt://path?options.
+    path = re.sub(r"^(?:vrt://|GPKG:|SQLITE:|GTI:)+", "", args.reference, flags=re.I)
+    candidates = [args.reference]
+    if path != args.reference:
+        path = path.replace('"', '')
+        candidates.append(path)
+        candidates.extend(path[:m.start()] for m in re.finditer("[:?]", path))
+    if any(Path(name).resolve() == Path(outfile).resolve() for name in candidates if name):
+        raise ValueError(f"Choose an output path different from the input {kind}.")
+    if args.vector is not None:
+        srs, gt, width, height = _vector_frame(args)
+    else:
+        ds = gdal.OpenEx(args.raster, gdal.OF_RASTER)
+        if ds is None or not ds.RasterCount:
+            raise ValueError("Cannot read raster. Select a georeferenced raster dataset.")
+        srs = ds.GetSpatialRef()
+        gt = ds.GetGeoTransform(can_return_null=True)
+        if gt is None or not np.isfinite(gt).all() or gt[1] * gt[5] == gt[2] * gt[4]:
+            raise ValueError("Raster requires an invertible affine geotransform.")
+        width, height = ds.RasterXSize, ds.RasterYSize
+        ds = None
+        args.details.update(mode="raster", raster=os.path.basename(args.raster),
+                            raster_size=[width, height], raster_geotransform=list(gt),
+                            raster_tolerance=args.raster_tolerance)
+        _emit(f"Reference raster: {args.raster}")
     if not srs or not (srs.IsProjected() or _is_geographic(srs)):
-        raise ValueError("Raster requires a geographic or projected CRS. Assign a CRS or use -srs and -e.")
+        raise ValueError(f"{kind.title()} requires a geographic or projected CRS. Assign a CRS or use -srs and -e.")
     if srs.IsCompound():
         srs.StripVertical()
     if srs.ExportToWkt(["FORMAT=WKT2_2019"]).startswith("BOUNDCRS["):
@@ -3829,11 +3922,6 @@ def _prepare_raster(args, outfile):
     _check_projection(srs)
     if args.units == "degrees":
         _check_equidistant_cylindrical(srs)
-    gt = ds.GetGeoTransform(can_return_null=True)
-    if gt is None or not np.isfinite(gt).all() or gt[1] * gt[5] == gt[2] * gt[4]:
-        raise ValueError("Raster requires an invertible affine geotransform.")
-    width, height = ds.RasterXSize, ds.RasterYSize
-    ds = None
     srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     ring = ogr.Geometry(ogr.wkbLinearRing)
     for x, y in _raster_ring(gt, width, height):
@@ -3843,7 +3931,7 @@ def _prepare_raster(args, outfile):
     args.srs = export_wkt2_2019(srs)
     args.extent = _raster_bounds(args, srs, gt, width, height)
     if args.extent is None:
-        raise ValueError("Raster has no usable coordinate extent.")
+        raise ValueError(f"{kind.title()} has no usable coordinate extent.")
     # Grid lines between these bounds and the outer edges are within the
     # tolerance, which never exceeds half a pixel so all pixel centers stay inside.
     west, north, east, south = args.extent
@@ -3871,24 +3959,28 @@ def _prepare_raster(args, outfile):
         if not srs.IsProjected() or args.cylinder:
             # Limit the grid before estimating its size or sampling parallels.
             if west >= 360 - 1e-9:
-                raise ValueError("No usable raster longitude range at or below 360 degrees.")
+                raise ValueError(f"No usable {kind} longitude range at or below 360 degrees.")
             # Check the original edges before rounding. A coarse regional
             # raster can overshoot 360 by less than half a pixel too.
             rounded_globe = (
-                not gt[2] and not gt[4]
-                and max(abs(west), abs(east - 360)) <= (east - west) / (2 * width)
+                args.raster is not None and not gt[2] and not gt[4]
+                and any(max(abs(west - start), abs(east - (start + 360))) <= (east - west) / (2 * width)
+                        for start in (0, -180))
                 and max(abs(south + 90), abs(north - 90)) <= (north - south) / (2 * height)
             )
             if inner_east > 360 + 1e-9 and not rounded_globe:
-                _emit("WARNING: Raster extends beyond 360 degrees longitude. "
+                _emit(f"WARNING: {kind.title()} extends beyond 360 degrees longitude. "
                       "No grid will be generated beyond 360 degrees.", file=sys.stderr)
+            elif east - west > 360 + 1e-9 and not rounded_globe:
+                _emit(f"WARNING: {kind.title()} spans more than 360 degrees longitude. "
+                      "The grid covers only one longitude cycle.", file=sys.stderr)
             east = min(east, 360.)
             if east - west > 360:
                 west = 0. if west + east >= 180 else -180.
                 east = west + 360
         args.extent = list(map(float, (west, min(90., north), east, max(-90., south))))
     if args.extent[0] >= args.extent[2] or args.extent[3] >= args.extent[1]:
-        raise ValueError("Raster has no usable coordinate extent.")
+        raise ValueError(f"{kind.title()} has no usable coordinate extent.")
     # Use the same bounds for previews, metadata and output.
     west, north, east, south = args.extent
     xmin, xmax = _round_out(west, east, inner_west, inner_east, dx, slack_x)
@@ -3913,13 +4005,9 @@ def _prepare_raster(args, outfile):
         if ymin >= ymax:
             ymin, ymax = limit_latitude(*_round_out(south, north, south, north, dy, slack_y))
     if xmin >= xmax or ymin >= ymax:
-        raise ValueError("Raster has no usable coordinate extent.")
+        raise ValueError(f"{kind.title()} has no usable coordinate extent.")
     # Adding zero turns -0.0 into 0.0.
     args.extent = [float(v) + 0. for v in (xmin, ymax, xmax, ymin)]
-    args.details.update(mode="raster", raster=os.path.basename(args.raster),
-                        raster_size=[width, height], raster_geotransform=list(gt),
-                        raster_tolerance=args.raster_tolerance)
-    _emit(f"Reference raster: {args.raster}")
 
 
 def _projected_runs(coords, transform, cylinder, seam=None):
@@ -3929,7 +4017,7 @@ def _projected_runs(coords, transform, cylinder, seam=None):
         xy = _raster_xy(transform, np.column_stack((np.full(len(coords), center), coords[:, 1])))
         xy[:, 0] = x0 + (coords[:, 0] - center) * step
         if not np.isfinite(xy).all():
-            raise ValueError("Cannot project the raster grid in this latitude range.")
+            raise ValueError("Cannot project the grid in this latitude range.")
         yield xy
         return
     if seam is not None:
@@ -4279,7 +4367,7 @@ def _generation_metadata(args, crs_wkt=None):
             return ""
         if isinstance(value, bool):
             return "true" if value else "false"
-        if isinstance(value, (int, float)):
+        if isinstance(value, float):
             return f"{value:.15g}"
         if isinstance(value, (list, tuple)):
             return " ".join(text_value(item) for item in value)
@@ -4385,7 +4473,7 @@ def _print_dry_run(args, outfile, fmt_key, srs=None):
     if srs is not None:
         args.details["crs_wkt"] = export_wkt2_2019(srs)
         _emit(export_pretty_wkt(srs))
-    extent = (f"{v:.15g}" for v in args.extent) if args.raster is not None else map(str, args.extent)
+    extent = (f"{v:.15g}" for v in args.extent) if args.reference is not None else map(str, args.extent)
     _emit(f"Extent (xmin ymax xmax ymin): {' '.join(extent)}")
     _emit(f"Grid: {args.grid}; resolution: {args.res}; major: {args.major}")
     if fmt_key == "ply":
@@ -4485,12 +4573,12 @@ def _generate(args):
     args.result.output_path = Path(outfile)
     if fmt_key == "geoparquet":
         arrow = _load_pyarrow()
-    if args.raster is not None:
-        _prepare_raster(args, outfile)
+    if args.reference is not None:
+        _prepare_reference(args, outfile)
     if fmt_key != "ply":
         args.target_srs = osr.SpatialReference()
         args.target_srs.SetFromUserInput(args.srs)
-        if args.raster is None:
+        if args.reference is None:
             _check_geographic_units(args.target_srs)
             _check_proj_string(args.target_srs, args.srs)
             _check_projection(args.target_srs)
@@ -4680,7 +4768,7 @@ def _run(args, outfile):
     projection_is_domain_limited = proj_type in domain_limited_projections if projected else False
 
     # Warn/abort only for domain-limited projected CRS + near-global extent
-    if projected and global_like and projection_is_domain_limited and args.raster is None:
+    if projected and global_like and projection_is_domain_limited and args.reference is None:
         if not args.skipfailures:
             msg = (
                 "Projected CRS with near-global extent detected.\n"
@@ -4709,7 +4797,7 @@ def _run(args, outfile):
         return
 
     # Latitudes / longitudes sequence
-    if args.raster is not None:
+    if args.reference is not None:
         latitudes = _meter_ticks(ymin, ymax, ystep)
         longitudes = _meter_ticks(xmin, xmax, xstep)
     else:
@@ -4756,7 +4844,7 @@ def _run(args, outfile):
         raise RuntimeError("Failed to create in-memory datasource.")
 
     # VectorTranslate assumes visual axis order, which is ambiguous for westing.
-    project_lines = projected and (args.raster is not None or west_positive)
+    project_lines = projected and (args.reference is not None or west_positive)
     if project_lines and ct_to_target is None:
         raise RuntimeError("Cannot transform grid coordinates to the target CRS.")
     line_transform = ct_to_target if project_lines else None
@@ -4799,7 +4887,7 @@ def _run(args, outfile):
     for i, lat in enumerate(latitudes):
         progress_bar(i, latitudes, "Processing Latitudes: ")
 
-        lon_samples = (_meter_samples(xmin, xmax, xres) if args.raster is not None
+        lon_samples = (_meter_samples(xmin, xmax, xres) if args.reference is not None
                        else np.arange(xmin, xmax + 1e-12, xres, dtype=float))
         sample_coords = [(float(lon), float(lat)) for lon in lon_samples]
 
@@ -4884,7 +4972,7 @@ def _run(args, outfile):
     for i, lon in enumerate(longitudes):
         progress_bar(i, longitudes, "Processing Longitudes: ")
 
-        lat_samples = (_meter_samples(ymin, ymax, yres) if args.raster is not None
+        lat_samples = (_meter_samples(ymin, ymax, yres) if args.reference is not None
                        else np.arange(ymin, ymax + 1e-12, yres, dtype=float))
         sample_coords = [(float(lon), float(lat)) for lat in lat_samples]
 
@@ -4902,7 +4990,7 @@ def _run(args, outfile):
             feat = ogr.Feature(point_layer.GetLayerDefn())
             feat.SetField("row_no", int(row))
             feat.SetFieldNull("lat")
-            _set_longitude_fields(feat, lon, west_positive, args.raster is not None)
+            _set_longitude_fields(feat, lon, west_positive, args.reference is not None)
 
             feat.SetFieldNull("lat_90")
             feat.SetFieldNull("lat_ns")
@@ -4918,7 +5006,7 @@ def _run(args, outfile):
         feat = ogr.Feature(layer.GetLayerDefn())
         feat.SetField("row_no", int(row))
         feat.SetFieldNull("lat")
-        _set_longitude_fields(feat, lon, west_positive, args.raster is not None)
+        _set_longitude_fields(feat, lon, west_positive, args.reference is not None)
 
         feat.SetFieldNull("lat_90")
         feat.SetFieldNull("lat_ns")
@@ -4938,7 +5026,7 @@ def _run(args, outfile):
     # Add a projection-center label point (in target CRS) if available
     if projected and ct_to_target is not None and center_lat is not None and center_lon is not None:
         center_target_xy = _transform_point_safe(ct_to_target, center_lon, center_lat)
-        if args.raster is not None and center_target_xy is not None:
+        if args.reference is not None and center_target_xy is not None:
             point = ogr.Geometry(ogr.wkbPoint)
             point.AddPoint_2D(*center_target_xy)
             if not args.footprint.Intersects(point):
@@ -4970,7 +5058,7 @@ def _run(args, outfile):
                     center_lon=None if is_pole else center_lon,
                     center_target_xy=center_target_xy,
                     west_positive=west_positive,
-                    raster=args.raster is not None,
+                    raster=args.reference is not None,
                 )
                 row += 1
 
@@ -5067,7 +5155,7 @@ def _run(args, outfile):
                 gdal.PopErrorHandler()
 
     # Post-run note only for domain-limited projected + near-global runs
-    if projected and global_like and projection_is_domain_limited and args.raster is None:
+    if projected and global_like and projection_is_domain_limited and args.reference is None:
         if args.skipfailures:
             _emit(
                 "NOTE: Some graticule lines may be missing because they fell outside the projection domain.",
